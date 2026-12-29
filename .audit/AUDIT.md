@@ -1,6 +1,6 @@
 # Audit record: ClaudeCodeUsage fork
 
-Repo `maxysoft/ClaudeCodeUsage`. Current version v2.19.0. Rounds: 2026-10-04, 2026-10-18, 2026-10-20, 2026-11-01, 2026-11-14, 2026-11-15, 2026-12-29 (two rounds: 2.18.2 patch, upstream v2.6.3 merge). This file replaces every earlier `.audit/` working file.
+Repo `maxysoft/ClaudeCodeUsage`. Current version v2.19.1. Rounds: 2026-10-04, 2026-10-18, 2026-10-20, 2026-11-01, 2026-11-14, 2026-11-15, 2026-12-29 (three rounds: 2.18.2 patch, upstream v2.6.3 merge, 2.19.1 fixes). This file replaces every earlier `.audit/` working file.
 
 ## Header
 
@@ -14,24 +14,26 @@ Repo `maxysoft/ClaudeCodeUsage`. Current version v2.19.0. Rounds: 2026-10-04, 20
 | 2026-11-15 | Fix of the 12 issues from 2026-11-14 plus review of the fix branch | `33d5a29` | `406dedb`, `a27c86c`, `c30d06d`, `b659146`, `5437149`, `fb73adb`, `5f170c4`, `753ec45`, `0dbb364`, `8f76b2f`, `73968b7`, `0961643`, `acf7228`, `3a56763`, `9a5363d`, `d7631ff`, `dd6307b`, `8c37baf`, `6658137`, `0dba2e2`, `6c24e00`, `baf8c5b`; release `2a474ef` (v2.18.1) |
 | 2026-12-29 | Review of the 2.18.2 patch (prices, empty lock directories, packaging-tool CVEs), Opus + Fable, 8 + 5 mutation proofs, Jev for 11 findings, no Astra call | `47cbae3` | `55ea48a`, `1088a39`, `89c9e4c`, `d97a4f8` on `fix/pricing-2.18.2`, squashed into the v2.18.2 commit on `main` |
 | 2026-12-29 | Merge of upstream v2.6.3 (`0340693`), release 2.19.0; 5 builders by area, Opus + Fable readers (data, host, webview), Fable only for codex, Jev 2 calls, Astra 1 call | `7f43f43` (v2.18.2) | `0467529` (merge), `86f8596` (review fixes), `6a3b533` (test fixture) |
+| 2026-12-29 | 2.19.1: open items `1229-17` (Haiku part), `1018-B17`, `1018-merge-S1`, `1018-merge-S2`; one Fable reader, 12 mutation proofs, Jev 2 calls, no Astra call | `1f8d645` (v2.19.0) | `7e80cf1`, `1764a7c`, `8dc38b5`, `4515d3c`, `a41b9a9` |
 
 Process: each unit read by an Opus and a Fable reader (some slots denied by the auto-mode classifier), arbitration by a fresh Opus agent, TypeSafe (Jev) for severity and fix-now, Astra for security-sensitive hunks, main verified every finding in code. 2026-11-15: four builders in worktrees (Opus: markdown, webview security, quota; Sonnet: dead code), one Sonnet risk hunt, Opus + Fable readers on markdown, webview and quota, Fable only on the dead-code deletion, Jev for 12 findings plus the version choice, Astra twice (round 1 and fix-round final look). Maintainer decision on issue 3: keep API-key entry in the dashboard, with an extension-side modal on advice.apiUrl host change and on secret delete/replace. Machine checks (tsc, node suite in Docker, osv-scanner) ran first. Outcomes below follow the 2026-11-14 status check (`open-items.md`) and its triage.
 
-Ids are prefixed by round (`2026-12-29/` is the upstream v2.6.3 merge round, `1229-` the 2.18.2 patch). Round-1 findings of the fix-branch review are `1018-R*` (Jev's F1-F13 numbering cannot be mapped one-to-one from the files, so they are keyed by location). `1018-A*` and `1018-B*` come from ledgers A and B. Raised-by codes in `1018-A*`/`1018-B*`: CD claude-data-opus, CX codex-fable, WV webview-a-fable, AO/AF achievements opus/fable, HO/HF host opus/fable, AdO/AdF advice opus/fable (verbatim from the ledgers; `BOTH` means both readers of the unit). Severity is the final one after arbiter and Jev; Fable-vs-Opus differences are noted in the column.
+Ids are prefixed by round (`2026-12-29/` is the upstream v2.6.3 merge round, `1229-` the 2.18.2 patch, `2191-` the 2.19.1 fixes). Round-1 findings of the fix-branch review are `1018-R*` (Jev's F1-F13 numbering cannot be mapped one-to-one from the files, so they are keyed by location). `1018-A*` and `1018-B*` come from ledgers A and B. Raised-by codes in `1018-A*`/`1018-B*`: CD claude-data-opus, CX codex-fable, WV webview-a-fable, AO/AF achievements opus/fable, HO/HF host opus/fable, AdO/AdF advice opus/fable (verbatim from the ledgers; `BOTH` means both readers of the unit). Severity is the final one after arbiter and Jev; Fable-vs-Opus differences are noted in the column.
 
 ### Outcome counts
 
 | Round | fixed | deferred | rejected-noise | won't fix | total |
 | --- | --- | --- | --- | --- | --- |
 | 1004 | 10 | 2 | 0 | 0 | 12 |
-| 1018 | 80 | 89 | 4 | 2 | 175 |
+| 1018 | 84 | 85 | 4 | 2 | 175 |
 | 1020 | 8 | 0 | 0 | 0 | 8 |
 | 1101 | 11 | 1 | 1 | 0 | 13 |
 | 1114 | 8 | 0 | 0 | 0 | 8 |
 | 1115 | 9 | 4 | 1 | 0 | 14 |
 | 1229 | 8 | 7 | 1 | 1 | 17 |
 | 2026-12-29 merge | 24 | 6 | 3 | 2 | 35 |
-| all | 158 | 109 | 10 | 5 | 282 |
+| 2.19.1 | 2 | 1 | 1 | 0 | 4 |
+| all | 164 | 106 | 11 | 5 | 286 |
 
 The 1018 count is 175: 153 ledger ids (7 HIGH, 39 MEDIUM, 107 LOW), 4 merge rows, 15 round-1 review rows and 3 builder open notes (`1018-N*`, not reader findings). The 1101 row counts the 2026-11-01 review (7) and the v2.5.1 merge review (6). The 1114 and 1115 rows count the 2026-11-14 audit (8) and the 2026-11-15 round (14). On 2026-11-15 the 12 issues of 2026-11-14 flipped 14 existing rows to fixed: all 8 `1114-*`, plus `1018-B26`, `1018-B31`, `1018-B55`, `1101-merge-F3`, `1101-merge-F4`, `1101-merge-F5` (issue 8 matches both `1114-L1` and `1018-B55`; issue 9 matches `1114-L2` and `1101-merge-F4`). No issue lacked a row.
 
@@ -158,7 +160,7 @@ Outcome is one of fixed, deferred, rejected-noise, won't fix. Gone (code deleted
 | 1018-B14 | src/advisor.ts:48-58 | MEDIUM | AO2, AF2 | fixed | send() retries the paid, non-idempotent model POST on any fetch throw, including the 120 s timeout... Fixed in 4291292. |
 | 1018-B15 | src/adviceEffectiveness/preparedRequest.ts:104 | MEDIUM | AO3, AF3 | fixed | Endpoint normalization accepts http: for any host, so a typed `http://` endpoint sends the BYOK... Fixed in 4291292. |
 | 1018-B16 | src/adviceDemoSample.ts, src/adviceSummary.ts, src/adviceEffectiveness/{legacyBr | MEDIUM | AO4-AO10, AF11-AF14, AF21 | fixed | Seven modules with zero non-test importers (grep-verified): 443+162+131+276+125+166+166 = 1469... Fixed in 4291292. |
-| 1018-B17 | src/adviceEffectiveness/comparisonProduction.ts:311-314 | MEDIUM | AO15, AF18 | deferred | Guardrail still cannot fail; UI now says "Quality not measured" (8 locales); pair producer still hard-codes quality {score:1, passed:"passed"}, qualityFlags []; guardrail cannot fail |
+| 1018-B17 | src/adviceEffectiveness/comparisonProduction.ts:311-314 | MEDIUM | AO15, AF18 | fixed | 2.19.1: Codex logs hold no quality signal, so pairs are stored as unmeasured (rubric `quality-not-measured-v1`, profile `codex-task-structural-v2`) and the guardrail is skipped for that rubric only; older pairs are dropped at load |
 | 1018-B18 | src/extension.ts:337 | LOW | HF6 | deferred | fingerprint salt first-writer-wins in globalState; two windows can diverge |
 | 1018-B19 | src/extension.ts:3602 | LOW | HO16, HF10 | deferred | Undecided status at 2026-11-14: double merge not traced |
 | 1018-B20 | src/resourceOwnership.ts:193 | LOW | HO22, HF11 | deferred | registry read only by snapshotForTests |
@@ -202,14 +204,14 @@ Outcome is one of fixed, deferred, rejected-noise, won't fix. Gone (code deleted
 | 1018-B58 | src/preparedRequest.ts:87 | LOW | AO16, AF20 | deferred | Undecided status at 2026-11-14: seal/rehash not traced |
 | 1018-B59 | src/httpClient.ts:55,156 | LOW | AO20, AF7 | deferred | response body read without size cap |
 | 1018-B60 | src/integration.ts:111 | LOW | AO18 | deferred | Undecided status at 2026-11-14: zero-sample consent not traced |
-| 1018-B61 | src/providers/openrouter/openRouterHistory.ts | LOW | AO22 | deferred | no apiKey/fingerprint reset found; key switch books phantom spend |
+| 1018-B61 | src/providers/openrouter/openRouterHistory.ts | LOW | AO22 | fixed | 2.19.0 (`2026-12-29/H4`): a new key resets credits and history |
 | 1018-B62 | src/extension.ts / preparedRequest.ts | LOW | AF9 | fixed | preparedRequest openai path normalised; not fully checked |
 | 1018-B63 | src/adviceEffectiveness/versionedPersistence.ts:457 | LOW | AF10 | deferred | one bad entry invalidates whole advice state |
 | 1018-B64 | src/adviceEffectiveness/payload.ts:268-276 | LOW | AF17 | deferred | qualityFlags loop unreachable after throw |
 | 1018-merge-F1 | src/extension.ts:912,941 (WHATS_NEW 2.5.0) | MEDIUM | Opus | fixed | Upstream achievements opt-out toast was keyed to literal 2.5.0; fork 2.17.0 entry and ACHIEVEMENT_ANNOUNCEMENT_VERSIONS added. |
 | 1018-merge-F2 | .nvmrc:1 | LOW | Fable | fixed | .nvmrc pinned Node 24 while CI uses 26; now 26. |
-| 1018-merge-S1 | .github/workflows/publish.yml (build job on workflow_dispatch) | MEDIUM | Astra | deferred | Build job runs from any branch and uploads the VSIX as artifact; TypeSafe said defer; not re-checked. |
-| 1018-merge-S2 | .github/workflows/publish.yml (tag job if:) | LOW | Fable | deferred | Tag job condition does not exclude workflow_dispatch on main; TypeSafe said defer; not re-checked. |
+| 1018-merge-S1 | .github/workflows/publish.yml (build job on workflow_dispatch) | MEDIUM | Astra | fixed | 2.19.1: manual runs build only from the default branch or a `v*` tag |
+| 1018-merge-S2 | .github/workflows/publish.yml (tag job if:) | LOW | Fable | fixed | 2.19.1: the tag job runs on push events only |
 | 1018-R1 | src/extension.ts:5062 | MEDIUM | security-opus | fixed | Expired token counted as quota failure, backoff up to 1 h; no longer counts (64c8f2b), later 60 s floor (1020-M2). |
 | 1018-R2 | src/advisor.ts:147 | MEDIUM | security-opus (LOW), Astra (MEDIUM) | fixed | 400/422 paid resend sent bytes not shown in preview (Jev F2, preview-both); fallback body and SHA-256 now previewed and sealed (64c8f2b). |
 | 1018-R3 | src/extension.ts:2778 | LOW | security-opus, claude-index-fable | fixed | Advice reused a render snapshot from an uncommitted index; only committed snapshots reused now (64c8f2b). |
@@ -287,7 +289,7 @@ Outcome is one of fixed, deferred, rejected-noise, won't fix. Gone (code deleted
 | 1229-14 | src/pricing.ts scaled | LOW | Fable | deferred | Would also scale the long-prompt multiplier; no model has both today. |
 | 1229-15 | src/providers/codex/codexIndexLease.ts EMPTY_DIR_STALE_MS | LOW | Fable | won't fix | The 2 s wait is not needed for safety; kept to match upstream. |
 | 1229-16 | src/test/claudeIncrementalIndex.test.ts This Week test | LOW | Opus | rejected-noise | Fixture model swapped so the byte-identical check stays strict; the difference is float addition order (max 1.4e-14). |
-| 1229-17 | src/dataLoader.ts contextWindowFor | LOW | main | deferred | Haiku 5.5 has a 1M context window but is shown with 200K; GPT-6.1 Terra, 6.2 and 6.3 fall back to an estimated 200K. |
+| 1229-17 | src/dataLoader.ts contextWindowFor | LOW | main | deferred | Haiku 5.5 fixed in 2.19.1 (1M). GPT-6.1 Terra, 6.2 and 6.3 still fall back to an estimated 200K |
 | 2026-12-29/H1 | src/extension.ts startCredentialsWatching | HIGH (Jev 2.7/3) | Opus+Fable | fixed | signature compared on restart, dropped debounce counts as change |
 | 2026-12-29/H2 | src/extension.ts fetchUsageLimitsNow | MEDIUM | Opus | fixed | fetch without lease when it cannot be created |
 | 2026-12-29/H3 | same, force path | LOW-MEDIUM | Opus+Fable | fixed | force skips backoff, does not join an automatic request |
@@ -323,6 +325,10 @@ Outcome is one of fixed, deferred, rejected-noise, won't fix. Gone (code deleted
 | 2026-12-29/A3 | clearing the agy path without confirmation | noise | Astra | rejected-noise | falls back to the default `agy` lookup |
 | 2026-12-29/A4 | OpenRouter answer after key removal | LOW | Astra (MEDIUM) | fixed | fixed + test |
 | 2026-12-29/A5 | cached Claude credentials after a failed read | noise | Astra | rejected-noise | documented fallback for a short read failure; missing file or Keychain item clears the cache |
+| 2191-1 | src/webview.ts scheduleAdviceComparisonProduction | MEDIUM (Jev 2.4/3) | Fable | fixed | a store full of old-profile pairs kept its length, so new pairs were never saved; old-profile entries are dropped at load |
+| 2191-2 | src/releaseAnnouncements.ts announcementForUpgrade | LOW (Jev 1.4/3) | Fable | fixed | upgrade straight to a patch release showed no notes; newest unseen notes of the same minor release now show |
+| 2191-3 | src/webview.ts scheduleAdviceComparisonProduction | LOW (Jev 1.2/3) | main | deferred | with 200 current pairs stored, newer pairs are not saved; upstream behaviour, saving on every change would redraw on each refresh |
+| 2191-4 | .github/workflows/publish.yml release step | LOW | Fable | rejected-noise | a manual run on a `v*` tag replaces the release asset: this is the retry path for a failed release |
 
 ## Open items
 
@@ -330,8 +336,8 @@ Most severe first. Status after the 2026-12-29 upstream v2.6.3 merge.
 
 1. `1115-5` MEDIUM `src/extension.ts:4550`: same-account token rotation blanks the quota, which stays blank during 429 backoff. Deferred by Jev; no account id exists before a fetch.
 2. `1101-merge-A1` LOW: unbounded credential file read (`claudeApiClient.ts` loadCredentials).
-3. `1018-B17` MEDIUM comparison guardrail cannot fail.
-4. `1018-merge-S1`, `1018-merge-S2` publish workflow build/tag conditions (TypeSafe said defer), `1018-N1..N3`.
+3. LOW `2191-3`: comparison store stops taking new pairs at 200.
+4. `1018-N1..N3`.
 5. LOW from 2026-11-15: `1115-7` (no test for marker reset on generation bump), `1115-9` (quadratic link/heading/table regexes, bounded by the 4000-char turn cap), `1115-14` (delete loop swallows trash errors, failure shows "not found").
 6. LOW: `1004-8`, `1004-11`, `1018-A73` (latent: no locale string contains an apostrophe today), and the remaining deferred `1018-A*`/`1018-B*` rows. About 4,500 production lines in the 2026-10-18 report were flagged removable or movable to tests; the dead-code blocks not yet deleted are in those rows (unused exports, test-only functions, locale copy in `webview.ts`, duplicated parsers, schema migrations).
 7. Sixteen `1018-*` rows have undecided status (not traced at HEAD): A46, A48, A68, A69, A79, A81, A86, B19, B30, B32, B33, B34, B49, B56, B58, B60.
@@ -377,5 +383,6 @@ The extension has no runtime dependencies. Supply-chain notes: see `1018-merge-S
 | 2026-11-15 (HEAD `2a474ef`) | tsc, node suite in Docker `node:26`, Playwright subset in `mcr.microsoft.com/playwright:v1.64.1-noble` (advice-effectiveness, claude-settings, local-data-controls, project-usage-matrix, api-heatmap, api-heatmap-compact, dashboard-live-refresh, weekly-quota-pace) | tsc clean, 2996 tests / 2993 pass / 0 fail / 3 skipped; Playwright 195 passed (8.2 min) |
 | 2026-12-29 | tsc, node suite and `.github/scripts` tests in `mcr.microsoft.com/playwright:v1.66.1-noble` (Node 26.15.1), VSIX build and `verify-vsix.mjs`, Playwright 1.64.1 week-tab, dashboard-live-refresh, local-data-controls (16 passed) | tsc clean; 2879 tests / 2876 pass / 0 fail / 3 skipped; 121 pass; VSIX ok. The baseline had 1 failure: a test with fixed August dates left its 90-day window |
 | 2026-12-29 (v2.6.3 merge) | tsc, node suite, VSIX package and verify, UI suite | tsc 0 errors; node suite 3646 pass, 0 fail, 3 skipped (macOS path, 20k-file load test, curl test: run separately, pass); VSIX 2.19.0 packaged and verified (156 files, 9.99 MB). UI suite: 1,259 tests, 1,258 pass; `pricing-catalog.spec.mjs` failed because its fixture called loader methods the fork removed, fixed in `6a3b533` and re-run: pass. All 71 fixtures render for the 4 providers |
+| 2026-12-29 (2.19.1) | tsc, node suite as normal user, VSIX package and verify, UI suite | tsc 0 errors; node suite 3,651 pass, 0 fail, 3 skipped (macOS path, 20k-file load test, Azure mock without build tools); VSIX packaged and verified (155 files). UI suite 1,259 of 1,259 pass before the fixes for `2191-1` and `2191-2`; advice, pricing and week-tab specs (40) pass on the final code. GitHub test run for 2.19.0: success |
 
 Astra security passes: 2026-10-18 fix round $0.268, merge-review unlisted; 2026-10-20 $0.172; 2026-11-01 $0.104 (CRED hunks), $0.050 (final look, none), $0.130 (v2.5.1 merge); 2026-11-14 $0.175; 2026-11-15 $0.157 (round 1: markdown none, webview MEDIUM race) + $0.057 (final look, none); 2026-12-29 $0.356 (v2.6.3 merge).
