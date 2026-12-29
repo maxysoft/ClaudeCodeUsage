@@ -471,7 +471,9 @@ test('replaced and patch-fallback documents retire the old summary tuple without
         const renewed = provider.renewDashboardDocument(html);
         assert.ok(renewed.includes(provider.dashboardDocumentId));
       } else {
-        const pending = { revision: 7, documentHtml: html };
+        const pending = { revision: 7 };
+        delete provider.updateWebview;
+        provider.getWebviewContent = () => html;
         provider.pendingDashboardLivePatch = pending;
         provider.replaceDocumentAfterPatchFailure(pending);
         assert.equal(provider.webviewClientReady, false);
@@ -2068,8 +2070,8 @@ test('achievement clearing stays fail closed after partial deletion failure unti
   });
 });
 
-test('all achievement titles exist in each of the eight UI locales', () => {
-  assert.equal(Object.keys(ACHIEVEMENT_COPY).length, 8);
+test('all achievement titles exist in each of the ten UI locales', () => {
+  assert.equal(Object.keys(ACHIEVEMENT_COPY).length, 10);
   for (const copy of Object.values(ACHIEVEMENT_COPY)) {
     assert.ok(copy.lowerBoundNote.trim().includes('≥'));
     assert.deepEqual(Object.keys(copy.titles).sort(), ACHIEVEMENT_DEFINITIONS.map((entry) => entry.id).sort());
@@ -2748,6 +2750,21 @@ test('installed webview uses local extension asset URIs instead of inlining ever
   });
 });
 
+test('installed webview resolves achievement icon URIs from extensionPath instead of symlink-resolved __dirname', async () => {
+  await withProvider(new Map(), async (provider) => {
+    provider.settings = { get: () => true };
+    provider.providerAvailability = { claude: true, codex: true, codexData: true };
+    provider.context.extensionPath = '/tmp/symlinked-extensions/claude-code-usage';
+    provider.panel = { webview: {
+      asWebviewUri: (uri: { fsPath: string }) => ({ toString: () => 'vscode-resource://' + uri.fsPath }),
+      cspSource: 'vscode-resource:',
+    } };
+    const html = provider.renderAchievementData();
+    provider.panel = undefined;
+    assert.match(html, /src="vscode-resource:\/\/\/tmp\/symlinked-extensions\/claude-code-usage\/assets\/achievements\/claude-sonnet-main\.png"/);
+  });
+});
+
 test('five Fable tiers share one icon-led card and keep the next target visible', async () => {
   await withProvider(new Map(), async (provider) => {
     provider.settings = { get: () => true };
@@ -2766,7 +2783,7 @@ test('unlock feedback stays inside the webview and the generated client script p
     const script = provider.getScript();
     assert.doesNotThrow(() => new Function(script));
     assert.match(script, /achievementUnlockNotice/);
-    assert.match(script, /setTimeout\(function\(\) \{ root\.remove\(\); \}, 6000\)/);
+    assert.match(script, /setTimeout\(function\(\)\s*\{\s*root\.remove\(\);\s*\},\s*(?:6000|6e3)\)/);
   });
 });
 

@@ -15,6 +15,8 @@ import {
 import type { ClaudeUsageRecord } from '../types';
 import * as pricing from '../pricing';
 
+import { setCustomModelPricing } from '../pricing';
+
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
 const RESET = Date.parse('2026-08-21T12:00:00.000Z');
@@ -111,6 +113,23 @@ test('GPT-6 Astra contributes exact Standard short-context API-equivalent value'
   assert.equal(astra.equivalentUsd, 61);
   assert.equal(astra.pricedTokens, 3_000_000);
   assert.equal(astra.totalTokens, 3_000_000);
+});
+
+test('Codex prices only confirmed GPT-6.3 Astra IDs, counting cached input and reasoning once', () => {
+  const tokens = { inputTotal: 2_000_000, cachedInput: 1_000_000, outputTotal: 1_000_000, reasoningOutput: 750_000 };
+  for (const id of ['gpt-6.3-astra', 'openai/gpt-6.3-astra']) {
+    assert.deepEqual(equivalentCostBreakdownFromProviderTokens(id, tokens), {
+      freshInputUsd: 8, cachedInputUsd: 0.4, outputUsd: 40, equivalentUsd: 48.4,
+      pricedTokens: 3_000_000, totalTokens: 3_000_000, pricingCoverage: 1,
+    }, id);
+  }
+  for (const id of ['gpt-6.3', 'gpt-6.3-sol', 'gpt-6.3-astra-pro', 'gpt-6.3-astra-20990101',
+    'openai/gpt-6.3-astra-fast', 'another-provider/gpt-6.3-astra']) {
+    const unknown = equivalentCostBreakdownFromProviderTokens(id, tokens);
+    assert.equal(unknown.equivalentUsd, 0, id);
+    assert.equal(unknown.pricedTokens, 0, id);
+    assert.equal(unknown.totalTokens, 3_000_000, id);
+  }
 });
 
 test('new Sol/Luna models preserve Codex cache/output semantics and exact pricing coverage', () => {
@@ -761,4 +780,48 @@ test('Claude weekly rows price each record once per pricing generation', (t) => 
   } finally {
     pricing.setPricingBackend('anthropic');
   }
+});
+
+test('new and retired Codex IDs contribute to estimates while unmatched models retain their tokens', () => {
+  const tokens = { inputTotal: 2_000_000, cachedInput: 1_000_000, outputTotal: 1_000_000, reasoningOutput: 500_000 };
+  const costs = [
+    equivalentCostBreakdownFromProviderTokens('openai/gpt-6.2-sol', tokens),
+    equivalentCostBreakdownFromProviderTokens('gpt-5.3-codex', tokens),
+    equivalentCostBreakdownFromProviderTokens('gpt-6.2-sol-unverified', tokens),
+  ];
+  assert.equal(costs[0].equivalentUsd, 12.1);
+  assert.equal(costs[1].equivalentUsd, 15.925);
+  assert.equal(costs[2].pricedTokens, 0);
+  assert.equal(costs[2].totalTokens, 3_000_000);
+  assert.equal(summarizeEquivalentCostBreakdowns(costs).pricingCoverage, 2 / 3);
+});
+
+test('Codex dashboard pricing applies custom rates while weekly estimates retain built-in rates', (t) => {
+  t.after(() => setCustomModelPricing(''));
+  const alias = 'gateway/team:vendor/model';
+  const tokens = {
+    inputTotal: 2_000_000, cachedInput: 1_000_000, outputTotal: 1_000_000, reasoningOutput: 750_000,
+  };
+  assert.equal(equivalentCostBreakdownFromProviderTokens(alias, tokens).pricedTokens, 0);
+  const nativeModel = 'openai/gpt-6.1-sol';
+  const weeklyReference = equivalentUsageFromProviderTokens(RESET, nativeModel, tokens);
+  assert.equal(weeklyReference.pricedTokens, 3_000_000);
+  assert.equal(setCustomModelPricing(JSON.stringify({
+    [alias]: { input: 2, cacheRead: 0.25, output: 7 },
+    [nativeModel]: { input: 1, output: 1 },
+  })).ok, true);
+  assert.deepEqual(equivalentCostBreakdownFromProviderTokens(alias, tokens), {
+    freshInputUsd: 2, cachedInputUsd: 0.25, outputUsd: 7, equivalentUsd: 9.25,
+    pricedTokens: 3_000_000, totalTokens: 3_000_000, pricingCoverage: 1,
+  });
+  assert.equal(equivalentCostBreakdownFromProviderTokens(nativeModel, tokens).equivalentUsd, 2);
+  assert.equal(equivalentCostBreakdownFromProviderTokens('gpt-6.1-sol-unlisted', tokens).pricedTokens, 0);
+  assert.equal(equivalentUsageFromProviderTokens(RESET, alias, tokens).pricedTokens, 0);
+  assert.deepEqual(equivalentUsageFromProviderTokens(RESET, nativeModel, tokens), weeklyReference);
+
+  setCustomModelPricing('{"*":"ignore"}');
+  assert.equal(equivalentCostBreakdownFromProviderTokens(alias, tokens).pricingCoverage, 1);
+  assert.equal(equivalentCostBreakdownFromProviderTokens('unknown', tokens).pricingCoverage, 0);
+  setCustomModelPricing('');
+  assert.equal(equivalentCostBreakdownFromProviderTokens(alias, tokens).pricedTokens, 0);
 });

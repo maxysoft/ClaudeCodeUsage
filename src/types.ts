@@ -33,11 +33,17 @@ export interface ClaudeUsageRecord {
   costUSD?: number;
   requestId?: string;
   isApiErrorMessage?: boolean;
+  // --- Modern native Claude Code metadata (in-memory/sanitized) ---
+  _advisorModel?: string;
+  _thinkingDurationMs?: number;
+  _afterCompact?: boolean;
   // --- Fields populated by the loader from each record's source .jsonl file ---
   // (a single .jsonl file == a single Claude Code conversation/session)
   _sessionId?: string;
   _projectName?: string;
   _projectPath?: string;
+  /** Host-only per-usage evidence. Directory hints and restored disk entries never set this. */
+  _observedCwd?: string;
   _gitBranch?: string;
   // Human-readable conversation title (what `claude --resume` shows),
   // harvested from `custom-title` / `ai-title` / legacy `summary` log lines.
@@ -90,6 +96,63 @@ export interface ClaudeReferenceUsage {
   cacheCreation1hTokens: number;
 }
 
+export interface ClaudeEffortUsage {
+  inputTokens: number;
+  outputTokens: number;
+  thinkingTokens: number;
+  cacheCreationTokens: number;
+  cacheReadTokens: number;
+  cost: number;
+  count: number;
+}
+
+export interface ClaudeCacheWriteSplit {
+  tokens5m: number;
+  tokens1h: number;
+  cost5m: number;
+  cost1h: number;
+}
+
+export interface ClaudeSessionCostState {
+  totalCostUSD?: number;
+  totalAPIDuration: number;
+  totalAPIDurationWithoutRetries?: number;
+  totalToolDuration: number;
+  totalLinesAdded: number;
+  totalLinesRemoved: number;
+  totalDuration?: number;
+}
+
+export interface ClaudeCompactEvent {
+  timestamp: string;
+  trigger?: string;
+  preTokens?: number;
+  postTokens?: number;
+  droppedTokens?: number;
+  durationMs?: number;
+}
+
+export interface ClaudeSessionSubagentSummary {
+  agentId: string;
+  agentType: string;
+  workflowId?: string;
+  workflowName?: string;
+  task?: string;
+  startTime: Date;
+  endTime: Date;
+  data: UsageData;
+}
+
+export type ClaudeCostlyMessageCause =
+  | 'cold-cache-idle'
+  | 'model-switch-flush'
+  | 'cache-1h-write'
+  | 'post-compact-rebuild'
+  | 'heavy-thinking'
+  | 'high-effort'
+  | 'fast-mode'
+  | 'large-output';
+
 export interface UsageData {
   totalInputTokens: number;
   totalOutputTokens: number;
@@ -120,6 +183,13 @@ export interface UsageData {
      * Pricing and exact-model coverage are the reference pricebook's concern. */
     referenceUsage?: ClaudeReferenceUsage;
   }>;
+  thinkingCost?: number;
+  exactThinkingRecords?: number;
+  cacheWriteSplit?: ClaudeCacheWriteSplit;
+  effortBreakdown?: Record<string, ClaudeEffortUsage>;
+  advisorInvocations?: Record<string, number>;
+  fastModeTurns?: number;
+  regionalGeoTurns?: number;
 }
 
 export interface SessionData extends UsageData {
@@ -137,6 +207,10 @@ export interface SessionUsage {
   startTime: Date;
   endTime: Date;
   data: UsageData;
+  /** Reported Git branches within the selected session usage. */
+  branches?: string[];
+  /** Configured-zone civil dates with observed session activity. */
+  dayMembership?: string[];
   // Largest context window observed in the session
   // (input + cache read + cache creation tokens of a single request).
   peakContextTokens: number;
@@ -146,6 +220,12 @@ export interface SessionUsage {
   // estimates. Empty on older logs that predate the stamping.
   skills: SessionToolUse[];
   plugins: SessionToolUse[];
+  mainData?: UsageData;
+  subagents?: ClaudeSessionSubagentSummary[];
+  costState?: ClaudeSessionCostState;
+  compactCount?: number;
+  compactDroppedTokens?: number;
+  hasSkillOrWorkflow?: boolean;
 }
 
 // One skill or plugin used inside a session, with its exact spend.
@@ -173,6 +253,18 @@ export interface CostlyMessage {
   costOutput: number;
   costCacheWrite: number;
   costCacheRead: number;
+  cacheCreation1hTokens?: number;
+  cacheCreation5mTokens?: number;
+  costCacheWrite1h?: number;
+  costCacheWrite5m?: number;
+  thinkingTokens?: number;
+  costThinking?: number;
+  effort?: string;
+  speed?: string;
+  inferenceGeo?: string;
+  advisorModel?: string;
+  afterCompact?: boolean;
+  causes?: ClaudeCostlyMessageCause[];
   model: string; // full model id (e.g. "claude-opus-4-8"), not a family
   skill?: string;
   plugin?: string;
@@ -197,6 +289,7 @@ export interface ProjectUsage {
   firstSeen: Date;
   lastSeen: Date;
   data: UsageData;
+  costState?: ClaudeSessionCostState;
 }
 
 // A group of projects. Projects are grouped by their enclosing git repository
@@ -211,6 +304,7 @@ export interface ProjectGroup {
   firstSeen: Date;
   lastSeen: Date;
   data: UsageData;
+  costState?: ClaudeSessionCostState;
   children: ProjectUsage[];
 }
 
@@ -305,13 +399,13 @@ export interface FrameworkOverheadAnalysis {
   }>;
 }
 
-// Scope of the usage-attribution panel. day = today, week = last 7 days,
-// month = last 30 days, all = everything; session/project narrow to one
-// session / one project. sinceTs overrides the time-based kinds' default
-// rolling window with an exact start (e.g. the weekly billing window or the
-// calendar month), so an insights card can match its tab's aggregation.
+// Usage attribution scope. Day/week/month end at the selected range's end, all = everything.
+// Session/project narrow the global range, while range uses it in full.
+// sinceTs overrides the time-based kinds' default rolling window with an exact
+// start (e.g. the weekly billing window or the calendar month), so an insights
+// card can match its tab's aggregation.
 export interface AttributionScope {
-  kind: 'day' | 'week' | 'month' | 'all' | 'session' | 'project';
+  kind: 'day' | 'week' | 'month' | 'all' | 'session' | 'project' | 'range';
   sessionId?: string;
   projectPath?: string;
   sinceTs?: number;
@@ -350,6 +444,8 @@ export interface UsageAttribution {
   mcpServers: AttributionEntry[];
 }
 
+export type StatusBarMultiMetric = 'weekly' | 'fiveHour' | 'usage';
+
 export interface ExtensionConfig {
   refreshInterval: number;
   dataDirectory: string;
@@ -361,7 +457,23 @@ export interface ExtensionConfig {
   // Fork-exclusive. The key itself is never part of this object: it is read
   // straight from SecretStorage at the call site that needs it.
   openRouterEnabled: boolean;
-  statusBarProvider: 'auto' | 'claude' | 'codex';
+  antigravityEnabled?: boolean;
+  antigravityDataDirectory?: string;
+  antigravityInferProjects?: boolean;
+  antigravityFileWatchSeconds?: number;
+  antigravityStatusMetric?: 'cost' | 'processed' | 'fresh' | 'output';
+  antigravityQuotaEnabled?: boolean;
+  antigravityQuotaCliPath?: string;
+  customModelPricing?: string;
+  statusBarProvider: 'auto' | 'claude' | 'codex' | 'antigravity' |
+    'claude+codex' | 'claude+antigravity' | 'codex+antigravity' | 'claude+codex+antigravity';
+  statusBarMultiMetric?: StatusBarMultiMetric;
+  statusBarHoverQuickActions: boolean;
+  statusBarHoverMultiProvider: boolean;
+  enableSidebarCompanion: boolean;
+  dailyBudgetUsd: number;
+  monthlyBudgetUsd: number;
+  budgetAlertNotifications: boolean;
   codexStatusMetric: 'fresh' | 'processed' | 'output';
   // Optional display-only template; empty preserves codexStatusMetric.
   codexStatusBarUsageFormat?: string;
@@ -448,7 +560,7 @@ export interface ModelPricing {
   over_100k_prompt_multiplier?: number;
 }
 
-export type SupportedLanguage = 'en' | "de-DE" | 'zh-TW' | 'zh-CN' | 'ja' | 'ko' | 'pt-BR' | 'id';
+export type SupportedLanguage = 'en' | "de-DE" | 'zh-TW' | 'zh-CN' | 'ja' | 'ko' | 'pt-BR' | 'id' | 'tr' | 'fr';
 
 // One multi-agent run. Two kinds (verified on disk 2026-06-12):
 //  - a dynamic-workflow run (wf_<id> dir; trigger word "ultracode"), or

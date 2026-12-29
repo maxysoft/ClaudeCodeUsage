@@ -1,8 +1,8 @@
 {
   "name": "claude-code-usage",
   "displayName": "Claude Code Usage",
-  "description": "Monitor Claude Code and Codex token usage, costs and quota in the VS Code status bar. Community fork by maxysoft — original extension by GrowthJack (https://github.com/jack21/ClaudeCodeUsage).",
-  "version": "2.18.2",
+  "description": "Monitor Claude Code, Codex and Antigravity token usage, costs and quota in the VS Code status bar. Community fork by maxysoft — original extension by GrowthJack (https://github.com/jack21/ClaudeCodeUsage).",
+  "version": "2.19.0",
   "publisher": "maxysoft",
   "author": {
     "name": "maxysoft",
@@ -42,18 +42,35 @@
     "token-usage",
     "quota",
     "usage-tracker",
-    "token-tracker"
+    "token-tracker",
+    "antigravity",
+    "gemini",
+    "cursor",
+    "windsurf",
+    "bedrock",
+    "claude-max",
+    "rate-limit",
+    "context-window",
+    "api-cost",
+    "ccusage",
+    "annual-review"
   ],
+  "galleryBanner": {
+    "color": "#0d1117",
+    "theme": "dark"
+  },
   "engines": {
     "vscode": "^1.74.0"
   },
   "categories": [
-    "Other",
-    "Visualization"
+    "AI",
+    "Visualization",
+    "Other"
   ],
   "icon": "icon.png",
   "activationEvents": [
-    "onStartupFinished"
+    "onStartupFinished",
+    "onView:timeline"
   ],
   "main": "./out/extension.js",
   "contributes": {
@@ -70,6 +87,11 @@
           "default": "",
           "description": "Custom Codex data directory (leave empty for CODEX_HOME or ~/.codex)"
         },
+        "claudeCodeUsage.antigravity.dataDirectory": {
+          "type": "string",
+          "default": "",
+          "description": "Custom Antigravity brain directory (leave empty for ~/.gemini/antigravity/brain and ~/.gemini/antigravity-cli/brain)"
+        },
         "claudeCodeUsage.language": {
           "type": "string",
           "enum": [
@@ -81,14 +103,78 @@
             "ja",
             "ko",
             "pt-BR",
-            "id"
+            "id",
+            "tr",
+            "fr"
           ],
           "default": "auto",
-          "description": "Display language (auto-detection or manual selection). All other settings now live in the dashboard's ⚙ Settings tab (Show Usage Details)."
+          "description": "Display language (auto-detection or manual selection). All other settings live in the dashboard's ⚙ Settings tab (Show Usage Details)."
+        },
+        "claudeCodeUsage.refreshInterval": {
+          "type": "number",
+          "default": 60,
+          "minimum": 30,
+          "maximum": 3600,
+          "description": "Background polling interval in seconds (30–3600). Also editable in the dashboard's ⚙ Settings tab."
+        },
+        "claudeCodeUsage.fileWatchSeconds": {
+          "type": "string",
+          "enum": [
+            "0",
+            "1",
+            "2",
+            "5",
+            "10",
+            "20",
+            "30",
+            "60",
+            "120",
+            "300"
+          ],
+          "enumDescriptions": [
+            "Off (rely on Refresh Interval polling only)",
+            "1 second quiet debounce",
+            "2 seconds quiet debounce (default)",
+            "5 seconds quiet debounce",
+            "10 seconds quiet debounce",
+            "20 seconds quiet debounce",
+            "30 seconds quiet debounce",
+            "60 seconds quiet debounce (low CPU for large histories)",
+            "120 seconds quiet debounce (low CPU for large histories)",
+            "300 seconds quiet debounce (lowest CPU for large histories)"
+          ],
+          "default": "2",
+          "description": "Live refresh quiet-debounce delay after Claude JSONL file changes (\"0\" disables watching; 60–300s is lowest CPU for large histories). Also editable in the dashboard's ⚙ Settings tab."
         }
       }
     },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "claude-code-usage-companion",
+          "title": "%ccu.companion.title%",
+          "icon": "assets/sidebar-icon.svg",
+          "when": "claudeCodeUsage.companionEnabled"
+        }
+      ]
+    },
+    "views": {
+      "claude-code-usage-companion": [
+        {
+          "type": "webview",
+          "id": "claudeCodeUsage.companionView",
+          "name": "%ccu.companion.title%",
+          "icon": "assets/sidebar-icon.svg",
+          "when": "claudeCodeUsage.companionEnabled"
+        }
+      ]
+    },
     "commands": [
+      {
+        "command": "claudeCodeUsage.toggleNativeTimeline",
+        "title": "%ccu.command.toggleNativeTimeline%",
+        "category": "Claude Code Usage"
+      },
       {
         "command": "claudeCodeUsage.recalibrateAchievements",
         "title": "Recalibrate Local Achievements",
@@ -110,8 +196,33 @@
         "category": "Claude Code Usage"
       },
       {
+        "command": "claudeCodeUsage.switchStatusBarProvider",
+        "title": "%ccu.command.switchStatusBarProvider%",
+        "category": "Claude Code Usage"
+      },
+      {
+        "command": "claudeCodeUsage.refreshAllQuotas",
+        "title": "%ccu.command.refreshAllQuotas%",
+        "category": "Claude Code Usage"
+      },
+      {
+        "command": "claudeCodeUsage.showProjectHistory",
+        "title": "%ccu.command.showProjectHistory%",
+        "category": "Claude Code Usage"
+      },
+      {
+        "command": "claudeCodeUsage.openDashboardSettings",
+        "title": "%ccu.command.openDashboardSettings%",
+        "category": "Claude Code Usage"
+      },
+      {
         "command": "claudeCodeUsage.refreshPricing",
         "title": "Refresh Token Pricing",
+        "category": "Claude Code Usage"
+      },
+      {
+        "command": "claudeCodeUsage.refreshQuota",
+        "title": "Refresh Claude Official Quota",
         "category": "Claude Code Usage"
       },
       {
@@ -135,6 +246,22 @@
         "category": "Claude Code Usage"
       },
       {
+        "command": "claudeCodeUsage.annualReview",
+        "title": "%ccu.command.annualReview%",
+        "category": "Claude Code Usage"
+      },
+      {
+        "command": "claudeCodeUsage.exportUsageData",
+        "title": "%ccu.command.exportUsageData%",
+        "category": "Claude Code Usage"
+      },
+      {
+        "command": "claudeCodeUsage.releaseRecap",
+        "title": "%ccu.command.releaseRecap%",
+        "category": "Claude Code Usage",
+        "enablement": "isWorkspaceTrusted && workspaceFolderCount > 0 && !remoteName"
+      },
+      {
         "command": "claudeCodeUsage.publishHeatmapToGitHub",
         "title": "Publish Token Heatmap to GitHub",
         "category": "Claude Code Usage"
@@ -150,8 +277,18 @@
         "category": "Claude Code Usage"
       },
       {
+        "command": "claudeCodeUsage.rebuildClaudeIndex",
+        "title": "Rebuild Claude Derived Index",
+        "category": "Claude Code Usage"
+      },
+      {
         "command": "claudeCodeUsage.rebuildCodexIndex",
         "title": "Rebuild Codex Derived Index",
+        "category": "Claude Code Usage"
+      },
+      {
+        "command": "claudeCodeUsage.rebuildAntigravityIndex",
+        "title": "Rebuild Antigravity Derived Index",
         "category": "Claude Code Usage"
       },
       {
@@ -187,8 +324,8 @@
     ]
   },
   "scripts": {
-    "vscode:prepublish": "npm run compile",
-    "compile": "tsc -p ./",
+    "vscode:prepublish": "node scripts/build.mjs --prod",
+    "compile": "tsc -p ./ && node scripts/build.mjs --assets",
     "watch": "tsc -watch -p ./",
     "test": "npm run test:node",
     "test:node": "npm run compile && node --test out/test/*.test.js .github/scripts/*.test.mjs",
@@ -201,6 +338,7 @@
     "@playwright/test": "1.64.1",
     "@types/node": "24.19.2",
     "@types/vscode": "1.74.0",
+    "esbuild": "0.28.2",
     "typescript": "5.9.3"
   }
 }

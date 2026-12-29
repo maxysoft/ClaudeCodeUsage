@@ -87,13 +87,24 @@ export function resolveClaudeProfile(
 // "Claude Code Usage" output channel for diagnosis. The transports
 // themselves live in httpClient.ts (shared with the advice feature).
 
+export interface ClaudeCredentialStatus {
+  source: 'keychain' | 'file' | 'env' | 'none';
+  hasToken: boolean;
+  lastFetchAt: number | null;
+  rateLimitedUntil: number;
+  lastError: 'none' | 'rate-limited' | 'auth-error' | 'network-error';
+}
+
 export class ClaudeApiClient {
   private readonly credentialsPath: string;
   private readonly allowKeychainFallback: boolean;
   private credentials: ClaudeCredentials | null = null;
+  private credentialsSource: 'file' | 'keychain' = 'file';
   private keychainRead: Promise<ClaudeCredentials | null> | null = null;
   private keychainChild: AbortController | null = null;
   private rateLimitedUntil: number = 0;
+  private lastFetchAt: number | null = null;
+  private lastError: ClaudeCredentialStatus['lastError'] = 'none';
   private out: vscode.OutputChannel | null;
   // Once curl has succeeded after fetch failed, remember so we don't keep
   // paying the cost of a doomed fetch attempt on every refresh.
@@ -130,6 +141,7 @@ export class ClaudeApiClient {
         return null;
       }
       this.credentials = parsed;
+      this.credentialsSource = 'file';
       return parsed;
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -174,6 +186,17 @@ export class ClaudeApiClient {
     return this.lastQuotaIdentitySignal;
   }
 
+  /** Sanitized cached credential/fetch status (never reads credentialsPath or exposes secrets). */
+  getCredentialStatus(): ClaudeCredentialStatus {
+    return {
+      source: this.credentials ? this.credentialsSource : 'none',
+      hasToken: this.credentials !== null,
+      lastFetchAt: this.lastFetchAt,
+      rateLimitedUntil: this.rateLimitedUntil,
+      lastError: Date.now() < this.rateLimitedUntil ? 'rate-limited' : this.lastError,
+    };
+  }
+
   private loadCredentialsFromKeychain(signal?: AbortSignal): Promise<ClaudeCredentials | null> {
     if (!this.keychainRead) {
       const child = new AbortController();
@@ -194,6 +217,7 @@ export class ClaudeApiClient {
         }
         this.log('credentials: loaded from macOS Keychain');
         this.credentials = parsed;
+        this.credentialsSource = 'keychain';
         return parsed;
       }).catch((e: ExecFileException) => {
         // Never log the message: it carries security's stderr or a JSON.parse token excerpt.
@@ -305,6 +329,7 @@ export class ClaudeApiClient {
       const credentials = await this.getValidCredentials(signal);
       if (!credentials) {
         this.lastFetchCredentialsUnavailable = true;
+        this.lastError = 'auth-error';
         return null;
       }
 
@@ -320,15 +345,19 @@ export class ClaudeApiClient {
         // it). Paired with the gentler fetch cadence below, 429s should be
         // rare and short-lived.
         this.rateLimitedUntil = Date.now() + 60 * 1000;
+        this.lastError = 'rate-limited';
         this.log('429: rate-limited, cooling down 60s');
         return null;
       }
 
       if (response.status !== 200) {
+        this.lastError = response.status === 401 || response.status === 403 ? 'auth-error' : 'network-error';
         this.log(`usage: non-200 (${response.status}); body head: ${response.body.slice(0, 200)}`);
         return null;
       }
       const data = JSON.parse(response.body) as ClaudeApiUsageResponse;
+      this.lastFetchAt = Date.now();
+      this.lastError = 'none';
       this.lastQuotaIdentitySignal = this.quotaIdentitySalt
         ? claudeQuotaIdentitySignal(
             this.quotaIdentitySalt,
@@ -338,6 +367,7 @@ export class ClaudeApiClient {
       this.log(`usage: ok — 5h=${data.five_hour?.utilization ?? 'n/a'}%, wk=${data.seven_day?.utilization ?? 'n/a'}%`);
       return data;
     } catch (e) {
+      if (!signal?.aborted) this.lastError = 'network-error';
       this.log(`usage: exception: ${(e as Error).message}`);
       return null;
     }

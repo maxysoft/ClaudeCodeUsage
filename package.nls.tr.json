@@ -1,0 +1,11 @@
+{
+  "ccu.companion.title": "Kullanım özeti",
+  "ccu.command.switchStatusBarProvider": "Durum çubuğundaki sağlayıcıyı değiştir",
+  "ccu.command.refreshAllQuotas": "Tüm kotaları yenile",
+  "ccu.command.openDashboardSettings": "Panel ayarlarını aç",
+  "ccu.command.exportUsageData": "Kullanım verilerini dışa aktar (CSV / JSON)",
+  "ccu.command.showProjectHistory": "Proje geçmişi",
+  "ccu.command.toggleNativeTimeline": "Projedeki yapay zekâ etkinliğini zaman çizelgesinde göster veya gizle",
+  "ccu.command.releaseRecap": "Sürüm özeti ve kapanış jeneriği",
+  "ccu.command.annualReview": "Yıllık Özet"
+}

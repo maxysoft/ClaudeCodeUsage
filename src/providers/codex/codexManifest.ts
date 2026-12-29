@@ -2,6 +2,8 @@ import { createHmac } from 'node:crypto';
 import { constants, Stats } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import * as path from 'node:path';
+import { mapWithConcurrency } from '../../claudeUsageFiles';
+import { pseudonymousIdentityKey } from './codexIdentity';
 import { CODEX_ZSTD_LIMITS, CodexZstdError, inspectCodexZstdHeader } from './codexZstd';
 
 export type CodexSourceArea = 'sessions' | 'archive';
@@ -70,6 +72,18 @@ export function pseudonymousFileKey(
   return createHmac('sha256', salt).update(canonicalPath).digest('hex');
 }
 
+const ROLLOUT_PAGE_UUID_RE =
+  /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}))?\.jsonl(?:\.zst)?$/i;
+
+export function pseudonymousRolloutPageKey(
+  salt: string,
+  absolutePath: string,
+): string | undefined {
+  const match = ROLLOUT_PAGE_UUID_RE.exec(path.basename(absolutePath));
+  if (!match) return undefined;
+  return pseudonymousIdentityKey(salt, match[2] ?? match[1]);
+}
+
 function samePhysicalFile(expected: Stats, actual: Stats): boolean {
   return actual.isFile() && expected.dev === actual.dev && expected.ino === actual.ino &&
     expected.size === actual.size && expected.mtimeMs === actual.mtimeMs &&
@@ -136,7 +150,7 @@ async function walkAllowlistedDirectory(
   }
 
   const entries = await readdir(directory, { withFileTypes: true });
-  const candidates: Array<{ absolutePath: string; fileStat: Stats; compressed: boolean }> = [];
+  const fileEntries: Array<{ absolutePath: string; compressed: boolean }> = [];
   for (const entry of entries) {
     const absolutePath = path.join(directory, entry.name);
     if (entry.isDirectory()) {
@@ -147,38 +161,46 @@ async function walkAllowlistedDirectory(
     if (!entry.isFile() || (!entry.name.endsWith('.jsonl') && !compressed)) {
       continue;
     }
+    fileEntries.push({ absolutePath, compressed });
+  }
+  const statted = await mapWithConcurrency(fileEntries, 8, async ({ absolutePath, compressed }) => {
     try {
       const fileStat = await lstat(absolutePath);
-      if (!fileStat.isFile()) {
-        continue;
-      }
-      candidates.push({ absolutePath, fileStat, compressed });
+      if (!fileStat.isFile()) return null;
+      return { absolutePath, fileStat, compressed };
     } catch (error) {
       if (!isMissing(error)) {
         throw error;
       }
+      return null;
     }
-  }
+  });
+  const candidates = statted.filter(
+    (item): item is { absolutePath: string; fileStat: Stats; compressed: boolean } => item !== null,
+  );
   // Select from validated regular files before inspecting compressed headers.
   // Plain wins regardless of readdir order; this is not an equivalence claim.
   const plainPaths = new Set(candidates.filter(file => !file.compressed).map(file => file.absolutePath));
-  for (const { absolutePath, fileStat, compressed } of candidates) {
-    if (compressed && plainPaths.has(absolutePath.slice(0, -4))) continue;
-    output.push({
-      fileKey: pseudonymousFileKey(salt, absolutePath),
-      absolutePath,
-      nonPersisted: true,
-      sourceArea,
-      size: compressed ? await compressedLogicalSize(absolutePath, fileStat) : fileStat.size,
-      ...(compressed ? {
-        compression: 'zstd' as const,
-        storageSize: fileStat.size,
-        storageCtimeMs: fileStat.ctimeMs,
-      } : {}),
-      mtimeMs: fileStat.mtimeMs,
-      dev: fileStat.dev > 0 ? fileStat.dev : undefined,
-      ino: fileStat.ino > 0 ? fileStat.ino : undefined,
-    });
+  const selected = candidates.filter(
+    ({ absolutePath, compressed }) => !(compressed && plainPaths.has(absolutePath.slice(0, -4))),
+  );
+  const resolvedEntries = await mapWithConcurrency(selected, 8, async ({ absolutePath, fileStat, compressed }) => ({
+    fileKey: pseudonymousFileKey(salt, absolutePath),
+    absolutePath,
+    nonPersisted: true as const,
+    sourceArea,
+    size: compressed ? await compressedLogicalSize(absolutePath, fileStat) : fileStat.size,
+    ...(compressed ? {
+      compression: 'zstd' as const,
+      storageSize: fileStat.size,
+      storageCtimeMs: fileStat.ctimeMs,
+    } : {}),
+    mtimeMs: fileStat.mtimeMs,
+    dev: fileStat.dev > 0 ? fileStat.dev : undefined,
+    ino: fileStat.ino > 0 ? fileStat.ino : undefined,
+  }));
+  for (const resolved of resolvedEntries) {
+    output.push(resolved);
   }
 }
 
@@ -293,15 +315,31 @@ export function diffCodexManifest(
     }
   }
 
+  const previousByIdentity = new Map<string, string[]>();
+  if (unmatchedCurrent.length > 0) {
+    for (const previousKey of Object.keys(previous).sort()) {
+      if (consumedPrevious.has(previousKey)) continue;
+      const before = previous[previousKey];
+      if ((before.dev ?? 0) > 0 && (before.ino ?? 0) > 0) {
+        const identity = `${before.dev}:${before.ino}`;
+        const list = previousByIdentity.get(identity);
+        if (list) list.push(previousKey);
+        else previousByIdentity.set(identity, [previousKey]);
+      }
+    }
+  }
+
   for (const currentKey of unmatchedCurrent) {
     const after = current[currentKey];
-    const movedFrom = Object.keys(previous)
-      .sort()
-      .find(
-        (previousKey) =>
-          !consumedPrevious.has(previousKey) &&
-          stableIdentityMatches(previous[previousKey], after),
-      );
+    const identityCandidates =
+      (after.dev ?? 0) > 0 && (after.ino ?? 0) > 0
+        ? previousByIdentity.get(`${after.dev}:${after.ino}`)
+        : undefined;
+    const movedFrom = identityCandidates?.find(
+      (previousKey) =>
+        !consumedPrevious.has(previousKey) &&
+        stableIdentityMatches(previous[previousKey], after),
+    );
     if (movedFrom) {
       consumedPrevious.add(movedFrom);
       result.moved.push({ fromKey: movedFrom, toKey: currentKey });
@@ -309,6 +347,8 @@ export function diffCodexManifest(
       // changed (including rename's ctime); moving does not prove byte equality.
       if (representationChanged(previous[movedFrom], after)) {
         result.replaced.push(currentKey);
+      } else if (after.size < previous[movedFrom].size) {
+        result.truncated.push(currentKey);
       }
     } else {
       result.added.push(currentKey);

@@ -37,6 +37,7 @@ async function fixture(run: (extension: any, root: string) => Promise<void>): Pr
   extension.localDataQuotaScopes = new Map();
   extension.quotaObservationStore = createEmptyQuotaObservationStore();
   extension.settings = { snapshot: () => [] };
+  extension.openRouterHistory = [];
   extension.webviewProvider = {
     adviceLocalDataInventorySummary: () => ({ approximateBytes: 0, itemCount: 0, oldestAt: null, newestAt: null }),
   };

@@ -5,19 +5,19 @@ const path = require('node:path');
 const { freezeClock } = require('./frozen-clock.cjs');
 const originalLoad = Module._load;
 
-let latestHarnessPanel;
-
 function createHarnessPanel(nativeResources = false) {
   const webview = {
     html: '',
-    ...(nativeResources ? {
-      cspSource: "'self'",
-      asWebviewUri: (uri) => {
-        const route = achievementResourceRoutes.get(uri.fsPath);
-        if (!route) throw new Error('Harness resource is not a packaged achievement icon');
-        return { toString: () => route };
-      },
-    } : {}),
+    cspSource: "'self'",
+    asWebviewUri: (uri) => {
+      const assetRoute = webviewAssetRoutes.get(uri.fsPath);
+      if (assetRoute) return { toString: () => assetRoute };
+      if (nativeResources) {
+        const iconRoute = achievementResourceRoutes.get(uri.fsPath);
+        if (iconRoute) return { toString: () => iconRoute };
+      }
+      throw new Error('Harness resource is not an authorized webview asset');
+    },
     onDidReceiveMessage: () => ({ dispose: () => undefined }),
     postMessage: async () => true,
   };
@@ -26,7 +26,6 @@ function createHarnessPanel(nativeResources = false) {
     reveal: () => undefined,
     onDidDispose: () => ({ dispose: () => undefined }),
   };
-  latestHarnessPanel = panel;
   return panel;
 }
 
@@ -55,6 +54,8 @@ Module._load = function load(request, parent, isMain) {
 };
 
 const { UsageWebviewProvider } = require('../../../out/webview.js');
+const { resolveDashboardRoute } = require('../../../out/dashboardNavigation.js');
+const { renderCompareUsage } = require('../../../out/webview/panels/comparePanel.js');
 const { I18n } = require('../../../out/i18n.js');
 const { dayKeyInZone } = require('../../../out/dateKeys.js');
 const { SETTINGS } = require('../../../out/settings.js');
@@ -64,6 +65,13 @@ const { codexModelSignals } = require('../../../out/achievements.js');
 const { codexAchievementEffortStatistics } = require('../../../out/achievementEffortStatistics.js');
 const { buildCodexUsageView } = require('../../../out/providers/codex/codexUsage.js');
 const { buildScopedCodexInsights } = require('../../../out/providers/codex/codexInsights.js');
+const {
+  buildAntigravityUsageView,
+  buildAntigravityMonthDailyView,
+} = require('../../../out/providers/antigravity/antigravityUsage.js');
+const { parseAgyUsageOutput } = require('../../../out/providers/antigravity/antigravityQuota.js');
+const { createEmptyAntigravityIndex } = require('../../../out/providers/antigravity/antigravityIndex.js');
+const { MOCK_AGY_USAGE_JSON_SUCCESS } = require('../../../out/test/antigravityFixtures.js');
 const { buildProjectUsageMatrixSnapshot } = require('../../../out/projectUsageMatrix.js');
 const {
   CODEX_WEBVIEW_NOW,
@@ -81,6 +89,13 @@ const {
   buildAdviceEffectivenessFixture,
 } = require('./advice-effectiveness-fixture.cjs');
 
+const {
+  PRICING_FIXTURE_NOW,
+  pricingCatalogCodexSnapshot,
+  addPricingCatalogClaudeData,
+  expandPricingCatalogAntigravity,
+} = require('./pricing-catalog-fixture.cjs');
+
 Module._load = originalLoad;
 
 // Synthetic equivalent of VS Code resource authorization, not native URI
@@ -91,6 +106,12 @@ const achievementResourceRoutes = new Map([...new Set(Object.values(ACHIEVEMENT_
   .map(filename => [path.join(extensionPath, 'assets', 'achievements', filename),
     '/__achievement_icons__/' + filename]));
 exports.achievementResourceFiles = new Map([...achievementResourceRoutes]
+  .map(([filename, route]) => [route, filename]));
+const webviewAssetRoutes = new Map([
+  [path.join(extensionPath, 'out', 'webview-assets', 'dashboard.css'), '/__webview_assets__/dashboard.css'],
+  [path.join(extensionPath, 'out', 'webview-assets', 'dashboard.js'), '/__webview_assets__/dashboard.js'],
+]);
+exports.webviewAssetFiles = new Map([...webviewAssetRoutes]
   .map(([filename, route]) => [route, filename]));
 
 // Resolve Light+/Dark+ overrides against VS Code's registered color defaults.
@@ -239,6 +260,7 @@ function settingsStore({
   achievementsEnabled = true,
   achievementNotices = true,
   quotaPace = false,
+  antigravityQuota = false,
 } = {}) {
   const values = new Map(SETTINGS.map((definition) => [definition.key, definition.default]));
   values.set('codex.optimization.enabled', true);
@@ -252,6 +274,7 @@ function settingsStore({
   values.set('enableAchievements', achievementsEnabled);
   values.set('showAchievementNotices', achievementNotices);
   if (quotaPace) values.set('showWeeklyQuotaPace', true);
+  if (antigravityQuota) values.set('antigravity.quota.enabled', true);
   return {
     get: (key) => values.get(key),
     snapshot: () => SETTINGS.map((definition) => ({
@@ -400,6 +423,37 @@ function claudeUsage(multiplier = 1) {
 function addClaudeData(provider, { fixture = 'default', enableContent = false } = {}) {
   const today = claudeUsage();
   const now = new Date(CODEX_WEBVIEW_NOW);
+  const drilldownSessions = fixture === 'phase5-drilldown' || fixture.startsWith('project-history')
+    ? [
+        ['atlas-review', 'Atlas release review', 'Atlas', 'release/v2', '2026-07-20', 3],
+        ['atlas-notes', 'Atlas planning notes', 'Atlas', 'main', '2026-07-19', 1],
+        ['beacon-check', 'Beacon diagnostics', 'Beacon', 'main', '2026-07-20', 2],
+      ].map(([sessionId, title, projectName, branch, day, multiplier]) => {
+        const data = claudeUsage(multiplier);
+        const startTime = new Date(day + 'T09:00:00Z');
+        const endTime = new Date(day + 'T09:15:00Z');
+        return { sessionId, title, projectName, projectPath: '/fixture/' + projectName,
+          branches: [branch], dayMembership: [day], startTime, endTime, peakContextTokens: 48000, data,
+          ...(sessionId === 'atlas-review' ? { subagents: [{
+            agentId: 'fixture-helper', agentType: 'Build helper', startTime, endTime,
+            data: claudeUsage(0.25),
+          }] } : {}),
+        };
+      })
+    : [];
+  const drilldownProjects = [...new Set(drilldownSessions.map(session => session.projectName))]
+    .map(name => {
+      const members = drilldownSessions.filter(session => session.projectName === name);
+      const sample = members[0];
+      const usage = { projectName: name, projectPath: sample.projectPath, firstSeen: sample.startTime,
+        lastSeen: sample.endTime, sessionCount: members.length, data: sample.data };
+      return { groupName: name, groupPath: sample.projectPath, isGitRepo: false, projectCount: 1,
+        ...usage, children: [usage] };
+    });
+  const drilldownBranches = drilldownSessions.map(session => ({
+    branch: session.branches[0], projectName: session.projectName, projectPath: session.projectPath,
+    lastSeen: session.endTime, sessionCount: 1, data: session.data,
+  }));
   const completedWeeklyFixture = fixture === 'weekly-claude-completed';
   // Records inside the WEEK_RESETS_AT window, so the This Week tab can render
   // its daily breakdown and drilldown rows. The default fixture ships no
@@ -504,8 +558,8 @@ function addClaudeData(provider, { fixture = 'default', enableContent = false } 
     undefined,
     undefined,
     [...weeklyRecords, ...weekRecordsFixture],
-    sessionBreakdown,
-    [],
+    drilldownSessions.length ? drilldownSessions : sessionBreakdown,
+    drilldownProjects,
     enableContent
       ? {
           categories: [],
@@ -517,7 +571,7 @@ function addClaudeData(provider, { fixture = 'default', enableContent = false } 
           skillUses: [],
         }
       : null,
-    [],
+    drilldownBranches,
     [],
     [],
     {
@@ -661,7 +715,132 @@ function effortStatisticsFixture(empty = false) {
   return snapshot;
 }
 
-exports.renderHarness = async function renderHarness({
+function buildAntigravityHarnessSnapshot(withQuota, nowMs) {
+  const index = createEmptyAntigravityIndex('ui-harness-salt');
+  const rootTok = { inputTotal: 22_000, cachedInput: 10_000, outputTotal: 1_200 };
+  const neonTok = { inputTotal: 8_000, cachedInput: 4_000, outputTotal: 600 };
+  const prevDayTok = { inputTotal: 15_000, cachedInput: 5_000, outputTotal: 800 };
+  const subTok = { inputTotal: 6_000, cachedInput: 2_000, outputTotal: 400 };
+  const rootDay1 = '2026-07-20';
+  const rootDay2 = '2026-07-19';
+  index.files = {
+    'file-root': {
+      fileKey: 'file-root',
+      sessionKey: 'ag-root-session-0001',
+      shortId: 'ag-root-1',
+      role: 'root',
+      size: 4096,
+      mtimeMs: nowMs,
+      ino: 1,
+      byteOffset: 4096,
+      maxStepIndex: 5,
+      seenStepCount: 6,
+      hadTruncation: false,
+      firstTimestamp: Date.parse(`${rootDay2}T09:00:00Z`),
+      lastTimestamp: nowMs,
+      turns: 5,
+      checkpoints: 1,
+      subagentCalls: 1,
+      total: {
+        inputTotal: rootTok.inputTotal + neonTok.inputTotal + prevDayTok.inputTotal,
+        cachedInput: rootTok.cachedInput + neonTok.cachedInput + prevDayTok.cachedInput,
+        outputTotal: rootTok.outputTotal + neonTok.outputTotal + prevDayTok.outputTotal,
+      },
+      models: {
+        'gemini-2.5-pro': {
+          inputTotal: rootTok.inputTotal + prevDayTok.inputTotal,
+          cachedInput: rootTok.cachedInput + prevDayTok.cachedInput,
+          outputTotal: rootTok.outputTotal + prevDayTok.outputTotal,
+        },
+        'gemini-4-neon-xhigh': neonTok,
+      },
+      efforts: { xhigh: neonTok },
+      utcHours: {
+        [`${rootDay1}T10`]: {
+          tokens: {
+            inputTotal: rootTok.inputTotal + neonTok.inputTotal,
+            cachedInput: rootTok.cachedInput + neonTok.cachedInput,
+            outputTotal: rootTok.outputTotal + neonTok.outputTotal,
+          },
+          turns: 3,
+          checkpoints: 1,
+          models: { 'gemini-2.5-pro': rootTok, 'gemini-4-neon-xhigh': neonTok },
+        },
+        [`${rootDay2}T14`]: {
+          tokens: prevDayTok,
+          turns: 2,
+          checkpoints: 0,
+          models: { 'gemini-2.5-pro': prevDayTok },
+        },
+      },
+      qualityFlags: { 'checkpoint-without-model': 1, 'duplicate-step-index': 1 },
+    },
+    'file-sub': {
+      fileKey: 'file-sub',
+      sessionKey: 'ag-sub-session-0002',
+      shortId: 'ag-sub-2',
+      role: 'subagent',
+      size: 1024,
+      mtimeMs: nowMs - 3600_000,
+      ino: 2,
+      byteOffset: 1024,
+      maxStepIndex: 2,
+      seenStepCount: 3,
+      hadTruncation: false,
+      firstTimestamp: nowMs - 7200_000,
+      lastTimestamp: nowMs - 3600_000,
+      turns: 2,
+      checkpoints: 0,
+      subagentCalls: 0,
+      total: subTok,
+      models: { 'gemini-2.5-pro': subTok },
+      efforts: {},
+      utcHours: {
+        [`${rootDay1}T11`]: {
+          tokens: subTok,
+          turns: 2,
+          checkpoints: 0,
+          models: { 'gemini-2.5-pro': subTok },
+        },
+      },
+      qualityFlags: {},
+    },
+  };
+  index.coverage = {
+    totalFiles: 2,
+    indexedFiles: 2,
+    failedFiles: 0,
+    complete: true,
+    totalBytes: 5120,
+    indexedBytes: 5120,
+  };
+  let limits = [];
+  let limit = null;
+  if (withQuota) {
+    const parsed = parseAgyUsageOutput(MOCK_AGY_USAGE_JSON_SUCCESS, nowMs);
+    if (parsed.ok) {
+      limits = parsed.limits.map((item) => ({
+        ...item,
+        observedAt: nowMs,
+        windows: item.windows.map((w) => ({
+          ...w,
+          resetsAt: w.resetsAt
+            ? (w.windowMinutes === 300 ? nowMs + 2 * 3600_000 : nowMs + 5 * 86400_000)
+            : undefined,
+        })),
+      }));
+      limit = limits[0] ?? null;
+    }
+  }
+  return {
+    provider: 'antigravity',
+    index,
+    limits,
+    limit,
+  };
+}
+
+async function renderHarness({
   provider: selectedProvider = 'codex',
   locale = 'en',
   theme = 'light',
@@ -675,6 +854,7 @@ exports.renderHarness = async function renderHarness({
   adviceFeedback = 'none',
   timeZone = 'Asia/Hong_Kong',
   codexMonth = '',
+  antigravityMonth = '',
   claudeOnly = false,
   codexOnly = false,
   commandTemplate = '',
@@ -682,8 +862,13 @@ exports.renderHarness = async function renderHarness({
   quotaPace = false,
   quotaPaceState = 'fresh',
   nativeResources = false,
+  tab = '',
+  timeRange,
+  workspaceTab,
+  history,
+  panelOnly = false,
+  createProvider = context => new UsageWebviewProvider(context),
 } = {}) {
-  vscodeHost.window.createWebviewPanel = () => createHarnessPanel(nativeResources);
   I18n.setLanguage(locale);
   I18n.setTimezone(timeZone);
   I18n.setDecimalPlaces(2);
@@ -691,7 +876,9 @@ exports.renderHarness = async function renderHarness({
   const displayCurrency = localCurrencyFixture ? 'EUR' : 'USD';
   I18n.setCurrencyDisplay(displayCurrency);
   vscodeHost.window.activeColorTheme.kind = theme === 'highContrast' ? 3 : theme === 'dark' ? 2 : 1;
-  const paceRenderTime = fixture !== 'weekly-quota-pace' ? CODEX_WEBVIEW_NOW
+  const pricingCatalog = fixture === 'pricing-catalog';
+  const now = pricingCatalog ? PRICING_FIXTURE_NOW : CODEX_WEBVIEW_NOW;
+  const paceRenderTime = fixture !== 'weekly-quota-pace' ? now
     : quotaPaceState === 'stale' ? CODEX_WEBVIEW_NOW + 31 * 60_000
     : quotaPaceState === 'reset' ? CODEX_WEBVIEW_NOW + 3 * QUOTA_PACE_WEEK_MS / 4
     : CODEX_WEBVIEW_NOW;
@@ -706,7 +893,7 @@ exports.renderHarness = async function renderHarness({
         : fixture === 'unknown-models'
           ? unknownModelCodexWebviewFixture()
           : codexWebviewFixture();
-    const snapshot = fixture === 'weekly-usage-only'
+    const snapshot = pricingCatalog ? pricingCatalogCodexSnapshot(baseSnapshot, timeZone) : fixture === 'weekly-usage-only'
       ? {
           ...baseSnapshot,
           weeklyValueInputs: {
@@ -724,7 +911,15 @@ exports.renderHarness = async function renderHarness({
         : fixture === 'complete-index'
           ? completedHistorySnapshot(baseSnapshot)
         : baseSnapshot;
-    const view = buildCodexUsageView(snapshot, CODEX_WEBVIEW_NOW);
+    if (fixture.startsWith('project-history')) {
+      const { pseudonymousIdentityKey } = require('../../../out/providers/codex/codexIdentity.js');
+      for (const file of snapshot.files) {
+        file.session.projectKey = pseudonymousIdentityKey('fixture-salt', '/fixture/Atlas');
+        file.session.projectName = 'Atlas';
+        file.session.projectDirectoryName = 'Atlas';
+      }
+    }
+    const view = buildCodexUsageView(snapshot, now);
     if (fixture === 'weekly-quota-pace' && view.limit) {
       // Give Codex the same valid 29% weekly numeric sample. Its local-log
       // account attribution remains unknown and must never yield 116%.
@@ -733,8 +928,7 @@ exports.renderHarness = async function renderHarness({
           ? { ...row, usedPercent: 29, resetsAt: CODEX_WEBVIEW_NOW + 3 * QUOTA_PACE_WEEK_MS / 4 }
           : row) };
     }
-    const provider = new UsageWebviewProvider({ globalState: memoryGlobalState(),
-      ...(nativeResources ? { extensionPath } : {}) });
+    const provider = createProvider({ globalState: memoryGlobalState(), extensionPath });
     // The real extension loads globalState asynchronously before enabling any
     // consent or feedback control. Let that same path settle in the harness.
     await new Promise((resolve) => setImmediate(resolve));
@@ -746,6 +940,11 @@ exports.renderHarness = async function renderHarness({
     const adviceContentFixture = adviceEffectivenessFixture
       || adviceOptimizerFixture
       || fixture === 'advice-effectiveness-disabled';
+    const antigravityQuota = pricingCatalog || ['antigravity-quota', 'three-provider', 'navigation-three-provider'].includes(fixture);
+    const includeAntigravity = pricingCatalog || fixture.startsWith('project-history') || selectedProvider === 'antigravity' ||
+      fixture.startsWith('antigravity') ||
+      ['three-provider', 'navigation-three-provider'].includes(fixture) ||
+      /^\d{4}-\d{2}$/.test(antigravityMonth);
     provider.settings = settingsStore({
       autoRefresh,
       weeklyValue,
@@ -757,8 +956,10 @@ exports.renderHarness = async function renderHarness({
       achievementsEnabled,
       achievementNotices,
       quotaPace,
+      antigravityQuota,
     });
-    if (!codexOnly && fixture !== 'achievement-calendar-subset') addClaudeData(provider, { fixture, enableContent: adviceContentFixture });
+    if (pricingCatalog) addPricingCatalogClaudeData(provider, timeZone);
+    else if (!codexOnly && fixture !== 'achievement-calendar-subset') addClaudeData(provider, { fixture, enableContent: adviceContentFixture || fixture === 'navigation-three-provider' });
     if (fixture === 'achievement-token-stages') {
       // Synthetic materialized Token history for presentation, not a calendar
       // proof fixture or an injected grant. Run the actual rule evaluator.
@@ -828,7 +1029,64 @@ exports.renderHarness = async function renderHarness({
       effortSignals,
     );
     provider.updateOpenRouterData(openRouterFixtureView(fixture, timeZone));
+    let agSnapshot = null;
+    let agView = null;
+    if (includeAntigravity) {
+      agSnapshot = buildAntigravityHarnessSnapshot(antigravityQuota, now);
+      if (fixture.startsWith('project-history')) {
+        const key = require('node:crypto').createHmac('sha256', agSnapshot.index.salt)
+          .update(JSON.stringify(['antigravity-folder-v1', '/fixture/Atlas'])).digest('hex');
+        agSnapshot.index.files['file-root'].projectKey = key;
+        agSnapshot.projectLabels = new Map([['file-root', { key, name: 'Atlas' }]]);
+      }
+      if (fixture === 'antigravity-projects') {
+        agSnapshot.projectLabels = new Map([['file-root', { key: 'private-key', name: 'Atlas & Co' }]]);
+      }
+      if (pricingCatalog) expandPricingCatalogAntigravity(agSnapshot);
+      agView = buildAntigravityUsageView(agSnapshot, { timeZone, now });
+      provider.updateAntigravityData(
+        agView,
+        { antigravity: true, antigravityData: true },
+        agSnapshot,
+      );
+    }
     provider.currentProvider = selectedProvider;
+    if (pricingCatalog) provider.globalTimeRange = 'all';
+    if (timeRange) provider.globalTimeRange = timeRange;
+    if (fixture.startsWith('project-history')) {
+      provider.projectHistoryScope = 'synthetic-dashboard';
+      provider.codexFolderKey = folder =>
+        require('../../../out/providers/codex/codexIdentity.js').pseudonymousIdentityKey('fixture-salt', folder);
+      provider.projectHistoryState = require('../../../out/projectHistory/catalog.js').sanitizeHistoryState(history);
+      provider.allRecords = [
+        ['Atlas', '2024-02-29', 'claude-sonnet-4-5'], ['Atlas', '2026-07-18', 'claude-sonnet-4-5'],
+        ['Atlas', '2026-07-19', 'claude-sonnet-4-5'], ['Atlas', '2026-07-20', 'claude-opus-4-6'],
+        ['Beacon', '2026-07-20', 'claude-haiku-4-5'],
+      ].map(([name, day, model], i) => ({
+        timestamp: day + 'T10:00:00Z', _projectPath: '/fixture/' + name, _sessionId: 'private-' + i,
+        message: { model, usage: { input_tokens: 2, output_tokens: 3 } },
+      }));
+    }
+    if (fixture.startsWith('project-history')) {
+      provider.allRecords.push({ ...provider.allRecords[1], _sessionId: undefined });
+    }
+    if (fixture === 'project-history-many') {
+      for (let i = 0; i < 65; i++) {
+        provider.allRecords.push({ ...provider.allRecords[0], _sessionId: 'earlier-' + i,
+          timestamp: new Date(Date.UTC(2025, 0, i + 1, 9)).toISOString() });
+      }
+      for (let i = 0; i < 26; i++) {
+        provider.allRecords.push({ ...provider.allRecords[3], _sessionId: 'later-' + String(i).padStart(2, '0'),
+          message: { ...provider.allRecords[3].message, usage: { input_tokens: i + 11, output_tokens: i + 2 } } });
+      }
+    }
+    if (workspaceTab) provider.workspaceTab = workspaceTab;
+    const route = resolveDashboardRoute(tab);
+    if (route && selectedProvider !== 'compare' && provider.isDashboardTabAllowed(route.tab)) {
+      provider.currentTab = route.tab;
+      if (route.timeRange) provider.globalTimeRange = route.timeRange;
+      if (route.subTab && selectedProvider === 'claude') provider.workspaceTab = route.subTab;
+    }
     if (fixture === 'achievement-calendar-subset') {
       // Synthetic full-census conflict plus one sound dated root. Exercise
       // production projection/evaluation, not injected ready flags or grants.
@@ -1115,19 +1373,51 @@ exports.renderHarness = async function renderHarness({
         .sort((left, right) => left.day.localeCompare(right.day));
       return provider.renderCodexMonthDailyDetail(codexMonth, rows);
     }
-
-    if (nativeResources && !commandTemplate) provider.panel = createHarnessPanel(true);
-    latestHarnessPanel = undefined;
-    if (commandTemplate) {
-      provider.showSharingWorkspace(commandTemplate);
-      if (commandAfterReset) {
-        provider.clearSharingRuntimeState();
-        provider.showSharingWorkspace(commandTemplate);
-      }
+    if (/^\d{4}-\d{2}$/.test(antigravityMonth) && agSnapshot) {
+      const detail = buildAntigravityMonthDailyView(agSnapshot, antigravityMonth, timeZone);
+      return provider.renderAntigravityMonthDailyDetail(antigravityMonth, detail.days, detail.hourlyByDay);
     }
-    const html = latestHarnessPanel
-      ? latestHarnessPanel.webview.html
-      : provider.getWebviewContent();
+
+    if (panelOnly) {
+      if (selectedProvider === 'compare') {
+        if (tab !== 'all') return null;
+        provider.panel = createHarnessPanel(nativeResources);
+        return { provider: 'compare', tab, panelId: tab, html: renderCompareUsage.call(provider) };
+      }
+      if (!route || !provider.isDashboardTabAllowed(route.tab)) return null;
+      const panelId = route.tab;
+      if (provider.normalizeActiveTabForProvider(selectedProvider) !== panelId) return null;
+      provider.panel = createHarnessPanel(nativeResources);
+      const rawPanelHtml = provider.renderDashboardTabContent(selectedProvider, panelId);
+      const panelHtml = persistedDetailsFixture
+        ? rawPanelHtml.replace('<details class="model-item"', '<details class="model-item" data-persist="test-model"')
+        : rawPanelHtml;
+      return {
+        provider: selectedProvider,
+        tab: panelId,
+        panelId,
+        html: panelHtml,
+        quotaBannerHtml: provider.renderQuotaBanner(selectedProvider),
+        claudeLast30HoursByDay: provider.claudeHoursForTab(selectedProvider, panelId),
+      };
+    }
+
+    if (commandTemplate) {
+      const createPanel = vscodeHost.window.createWebviewPanel;
+      vscodeHost.window.createWebviewPanel = () => createHarnessPanel(nativeResources);
+      try {
+        provider.showSharingWorkspace(commandTemplate);
+        if (commandAfterReset) {
+          provider.clearSharingRuntimeState();
+          provider.showSharingWorkspace(commandTemplate);
+        }
+      } finally {
+        vscodeHost.window.createWebviewPanel = createPanel;
+      }
+    } else {
+      provider.panel = createHarnessPanel(nativeResources);
+    }
+    const html = provider.panel?.webview.html || provider.getWebviewContent();
     const fixtureHtml = persistedDetailsFixture
       ? html.replace('<details class="model-item"', '<details class="model-item" data-persist="test-model"')
       : html;
@@ -1138,4 +1428,18 @@ exports.renderHarness = async function renderHarness({
   } finally {
     restoreClock();
   }
+}
+
+// Fixture setup awaits the provider's in-memory state. Serialize renders
+// across those waits so simultaneous panel requests cannot mix locales,
+// themes, or timestamps that the extension keeps at host scope.
+let pendingRender = Promise.resolve();
+exports.renderHarness = function queueHarnessRender(options = {}) {
+  const render = pendingRender.then(() => renderHarness(options));
+  pendingRender = render.then(() => undefined, () => undefined);
+  return render;
+};
+
+exports.renderHarnessPanel = function renderHarnessPanel(options = {}) {
+  return exports.renderHarness({ ...options, panelOnly: true });
 };

@@ -1,17 +1,19 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import {
+  lstat,
   mkdir,
   open,
   readFile,
   readdir,
   rename,
-  stat,
   unlink,
 } from 'node:fs/promises';
 import * as path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
-import type { UsageProvider } from './providers/providerTypes';
+import type { ProviderLimitSnapshot, UsageProvider } from './providers/providerTypes';
 import { acquireCodexIndexLease } from './providers/codex/codexIndexLease';
+import { sweepOrphanedStorageArtifacts } from './storageCleanup';
 import type { ClaudeApiUsageResponse } from './types';
 import { normalizeQuotaWindows } from './quotaWindows';
 import type { WeeklyQuotaObservation } from './weeklyValue';
@@ -29,6 +31,119 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const FUTURE_SKEW_MS = DAY_MS;
 const RESET_CLUSTER_MS = 5 * 60 * 1000;
 const USAGE_DROP_THRESHOLD = 0.15;
+export const QUOTA_OBSERVATION_MAX_REFRESH_PER_WINDOW = 128;
+
+export interface QuotaObservationCompactionOptions {
+  maxRefreshPerWindow?: number;
+}
+
+function isPlainRefresh(item: QuotaObservationV2): boolean {
+  return item.captureReason === 'refresh' && item.flags.length === 0;
+}
+
+function sameClusteredReset(left: number | null, right: number | null): boolean {
+  if (left === null && right === null) return true;
+  if (left === null || right === null) return false;
+  return Math.abs(left - right) <= RESET_CLUSTER_MS;
+}
+
+function samePlateauSignature(anchor: QuotaObservationV2, candidate: QuotaObservationV2): boolean {
+  return (
+    anchor.source === candidate.source &&
+    anchor.confidence === candidate.confidence &&
+    anchor.providerWindowFingerprint === candidate.providerWindowFingerprint &&
+    Math.round(anchor.usedFraction * 100) === Math.round(candidate.usedFraction * 100) &&
+    sameClusteredReset(anchor.resetAt, candidate.resetAt)
+  );
+}
+
+/**
+ * Compact redundant steady-state `refresh` plateaus within each quota window.
+ * Always keeps non-refresh boundaries, flagged observations, first/last rows of
+ * each window, percentage/source/reset transitions, and bounds plain `refresh`
+ * density to `maxRefreshPerWindow` (default 128).
+ */
+export function compactQuotaObservations(
+  observations: readonly QuotaObservationV2[],
+  options: QuotaObservationCompactionOptions = {},
+): QuotaObservationV2[] {
+  const maxRefreshPerWindow = Math.max(
+    2,
+    Math.floor(options.maxRefreshPerWindow ?? QUOTA_OBSERVATION_MAX_REFRESH_PER_WINDOW),
+  );
+  const byWindow = new Map<string, QuotaObservationV2[]>();
+  for (const item of observations) {
+    const key = [item.provider, item.accountFingerprint, item.periodType, item.windowId].join('|');
+    const bucket = byWindow.get(key) ?? [];
+    bucket.push(item);
+    byWindow.set(key, bucket);
+  }
+  const kept: QuotaObservationV2[] = [];
+  for (const windowRows of byWindow.values()) {
+    const ordered = [...windowRows].sort((left, right) =>
+      left.observedAt - right.observedAt ||
+      left.usedFraction - right.usedFraction ||
+      left.captureReason.localeCompare(right.captureReason),
+    );
+    const coalesced: QuotaObservationV2[] = [];
+    let runStart: QuotaObservationV2 | undefined;
+    let runLast: QuotaObservationV2 | undefined;
+    const flushRun = (): void => {
+      if (!runStart) return;
+      coalesced.push(runStart);
+      if (runLast && runLast !== runStart) {
+        coalesced.push(runLast);
+      }
+      runStart = undefined;
+      runLast = undefined;
+    };
+    for (const item of ordered) {
+      if (!isPlainRefresh(item)) {
+        flushRun();
+        coalesced.push(item);
+        continue;
+      }
+      if (runStart && samePlateauSignature(runStart, item)) {
+        runLast = item;
+      } else {
+        flushRun();
+        runStart = item;
+        runLast = undefined;
+      }
+    }
+    flushRun();
+
+    const plainIndexes: number[] = [];
+    for (let i = 0; i < coalesced.length; i += 1) {
+      if (isPlainRefresh(coalesced[i])) {
+        plainIndexes.push(i);
+      }
+    }
+    if (plainIndexes.length <= maxRefreshPerWindow) {
+      kept.push(...coalesced);
+      continue;
+    }
+    // Retain first plain refresh, last (maxRefreshPerWindow - 1) plain refreshes,
+    // plus every non-refresh / flagged observation.
+    const retainIndices = new Set<number>();
+    for (let i = 0; i < coalesced.length; i += 1) {
+      if (!isPlainRefresh(coalesced[i])) retainIndices.add(i);
+    }
+    retainIndices.add(plainIndexes[0]);
+    for (const idx of plainIndexes.slice(-(maxRefreshPerWindow - 1))) {
+      retainIndices.add(idx);
+    }
+    for (let i = 0; i < coalesced.length; i += 1) {
+      if (retainIndices.has(i)) kept.push(coalesced[i]);
+    }
+  }
+  return kept.sort((left, right) =>
+    left.observedAt - right.observedAt ||
+    left.provider.localeCompare(right.provider) ||
+    left.periodType.localeCompare(right.periodType) ||
+    left.windowId.localeCompare(right.windowId),
+  );
+}
 
 export type QuotaPeriodType =
   | 'five-hour'
@@ -40,7 +155,8 @@ export type QuotaAccountAttribution =
   | 'unattributed';
 export type QuotaObservationSource =
   | 'claude-official-api'
-  | 'codex-local-structured-event';
+  | 'codex-local-structured-event'
+  | 'antigravity-cli-usage';
 export type QuotaEvidenceConfidence = 'high' | 'medium' | 'low';
 export type QuotaCaptureReason =
   | 'refresh'
@@ -149,6 +265,7 @@ const ATTRIBUTIONS = new Set<QuotaAccountAttribution>([
 const SOURCES = new Set<QuotaObservationSource>([
   'claude-official-api',
   'codex-local-structured-event',
+  'antigravity-cli-usage',
 ]);
 const CONFIDENCES = new Set<QuotaEvidenceConfidence>(['high', 'medium', 'low']);
 const CAPTURE_REASONS = new Set<QuotaCaptureReason>([
@@ -220,7 +337,7 @@ export function createEmptyQuotaObservationStore(): QuotaObservationStoreV2 {
 
 function validCapture(capture: QuotaCapture, now: number): boolean {
   return (
-    (capture.provider === 'claude' || capture.provider === 'codex') &&
+    (capture.provider === 'claude' || capture.provider === 'codex' || capture.provider === 'antigravity') &&
     ATTRIBUTIONS.has(capture.accountAttribution) &&
     PERIOD_TYPES.has(capture.periodType) &&
     SOURCES.has(capture.source) &&
@@ -252,35 +369,49 @@ function latestBefore(
   capture: QuotaCapture,
   stableFingerprint: string,
 ): QuotaObservationV2 | undefined {
-  const eligible = observations
-    .filter((item) =>
-      item.provider === capture.provider &&
-      item.periodType === capture.periodType &&
-      item.observedAt <= capture.observedAt &&
-      item.accountFingerprint === stableFingerprint,
-    )
-    .sort((left, right) =>
-      left.observedAt - right.observedAt ||
-      left.windowId.localeCompare(right.windowId),
-    );
-  return eligible[eligible.length - 1];
+  let best: QuotaObservationV2 | undefined;
+  for (const item of observations) {
+    if (
+      item.provider !== capture.provider ||
+      item.periodType !== capture.periodType ||
+      item.observedAt > capture.observedAt ||
+      item.accountFingerprint !== stableFingerprint
+    ) {
+      continue;
+    }
+    if (
+      !best ||
+      item.observedAt > best.observedAt ||
+      (item.observedAt === best.observedAt && item.windowId.localeCompare(best.windowId) >= 0)
+    ) {
+      best = item;
+    }
+  }
+  return best;
 }
 
 function latestProviderPeriodBefore(
   observations: readonly QuotaObservationV2[],
   capture: QuotaCapture,
 ): QuotaObservationV2 | undefined {
-  const eligible = observations
-    .filter((item) =>
-      item.provider === capture.provider &&
-      item.periodType === capture.periodType &&
-      item.observedAt <= capture.observedAt,
-    )
-    .sort((left, right) =>
-      left.observedAt - right.observedAt ||
-      left.windowId.localeCompare(right.windowId),
-    );
-  return eligible[eligible.length - 1];
+  let best: QuotaObservationV2 | undefined;
+  for (const item of observations) {
+    if (
+      item.provider !== capture.provider ||
+      item.periodType !== capture.periodType ||
+      item.observedAt > capture.observedAt
+    ) {
+      continue;
+    }
+    if (
+      !best ||
+      item.observedAt > best.observedAt ||
+      (item.observedAt === best.observedAt && item.windowId.localeCompare(best.windowId) >= 0)
+    ) {
+      best = item;
+    }
+  }
+  return best;
 }
 
 function boundaryEvidence(
@@ -599,7 +730,7 @@ export function mergeQuotaCaptures(
     schemaVersion: QUOTA_OBSERVATION_SCHEMA_VERSION,
     fingerprintAlgorithm: 'hmac-sha256-v1',
     observations: compactBySeries(
-      annotateBoundaries(observations, usageDropThreshold),
+      compactQuotaObservations(annotateBoundaries(observations, usageDropThreshold)),
       limitPerSeries,
     ),
   };
@@ -650,7 +781,7 @@ function parseObservation(value: unknown, now: number): QuotaObservationV2 | nul
   const flags = parseFlags(item.flags);
   if (
     item.schemaVersion !== 2 ||
-    (item.provider !== 'claude' && item.provider !== 'codex') ||
+    (item.provider !== 'claude' && item.provider !== 'codex' && item.provider !== 'antigravity') ||
     !validFingerprint(item.accountFingerprint) ||
     typeof item.accountAttribution !== 'string' ||
     !ATTRIBUTIONS.has(item.accountAttribution as QuotaAccountAttribution) ||
@@ -809,6 +940,7 @@ export async function saveQuotaObservationStoreAtomic(
     await unlink(temporaryPath).catch((error) => {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     });
+    void sweepOrphanedStorageArtifacts(directory).catch(() => undefined);
   }
 }
 
@@ -896,6 +1028,7 @@ async function saveScopeLabelsAtomic(filePath: string, labels: readonly string[]
     await unlink(temporaryPath).catch((error) => {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     });
+    void sweepOrphanedStorageArtifacts(directory).catch(() => undefined);
   }
 }
 
@@ -903,8 +1036,9 @@ async function saveScopeLabelsAtomic(filePath: string, labels: readonly string[]
  * means the file was not rewritten since it was last read. */
 async function fileIdentity(filePath: string): Promise<string | null> {
   try {
-    const stats = await stat(filePath);
-    return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}`;
+    const stats = await lstat(filePath, { bigint: true });
+    if (stats.isSymbolicLink() || !stats.isFile()) return null;
+    return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeNs}:${stats.ctimeNs}`;
   } catch {
     return null;
   }
@@ -921,6 +1055,10 @@ export class QuotaObservationRepository {
     private readonly now: () => number = Date.now,
   ) {}
 
+  get storagePath(): string {
+    return this.filePath;
+  }
+
   private serialized<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.pending.then(operation, operation);
     this.pending = result.then(() => undefined, () => undefined);
@@ -931,6 +1069,18 @@ export class QuotaObservationRepository {
     const loaded = await loadQuotaObservationStore(this.filePath, { now: this.now(), quarantineInvalid });
     if (loaded.droppedRows) this.onDroppedRows(loaded.droppedRows);
     return loaded;
+  }
+
+  /** Caller owns the observation lease throughout both. */
+  private async saveStore(store: QuotaObservationStoreV2): Promise<void> {
+    this.snapshot = undefined;
+    await saveQuotaObservationStoreAtomic(this.filePath, store);
+    await this.remember(store);
+  }
+
+  private async remember(store: QuotaObservationStoreV2): Promise<void> {
+    const identity = await fileIdentity(this.filePath);
+    this.snapshot = identity === null ? undefined : { identity, store };
   }
 
   private scopeLabelPath(): string {
@@ -962,6 +1112,32 @@ export class QuotaObservationRepository {
     return this.serialized(async () => (await this.loadStore()).store);
   }
 
+  /** Compact redundant steady-state refresh rows on disk under the process lease
+   * only when compaction shrinks the observation count. */
+  compactIfNeeded(): Promise<QuotaObservationStoreV2> {
+    return this.serialized(async () => {
+      const lease = await acquireCodexIndexLease(this.filePath);
+      try {
+        const loaded = await this.loadStore();
+        if (loaded.disposition !== 'valid' || loaded.store.observations.length === 0) {
+          return cloneStore(loaded.store);
+        }
+        const compacted = mergeQuotaCaptures(loaded.store, [], {
+          salt: this.salt,
+          now: this.now(),
+        });
+        if (compacted.observations.length >= loaded.store.observations.length) {
+          await this.remember(loaded.store);
+          return cloneStore(compacted);
+        }
+        await this.saveStore(compacted);
+        return cloneStore(compacted);
+      } finally {
+        await lease.release();
+      }
+    });
+  }
+
   /** A read-only snapshot, parsed again only after the shared file changes:
    * near its retention cap the store takes tens of milliseconds to parse. */
   loadIfChanged(): Promise<QuotaObservationStoreV2> {
@@ -970,8 +1146,9 @@ export class QuotaObservationRepository {
       // read later instead of hiding the newer file.
       const identity = await fileIdentity(this.filePath);
       if (identity !== null && this.snapshot?.identity === identity) return this.snapshot.store;
-      const { store } = await this.loadStore(false);
-      this.snapshot = identity === null ? undefined : { identity, store };
+      const { store, disposition } = await this.loadStore(false);
+      // An unreadable file loads as an empty store and must be read again.
+      this.snapshot = identity === null || disposition !== 'valid' ? undefined : { identity, store };
       return store;
     });
   }
@@ -982,6 +1159,19 @@ export class QuotaObservationRepository {
   ): Promise<QuotaObservationStoreV2> {
     return this.serialized(async () => {
       const shouldPersist = options.shouldPersist ?? (() => true);
+      if (!shouldPersist()) return createEmptyQuotaObservationStore();
+      const scopeLabels = options.scopeLabels ?? [];
+      if (scopeLabels.length === 0 && this.snapshot) {
+        const identity = await fileIdentity(this.filePath);
+        if (!shouldPersist()) return createEmptyQuotaObservationStore();
+        if (identity !== null && this.snapshot.identity === identity) {
+          const preview = mergeQuotaCaptures(this.snapshot.store, captures, {
+            salt: this.salt,
+            now: this.now(),
+          });
+          if (isDeepStrictEqual(preview, this.snapshot.store)) return cloneStore(preview);
+        }
+      }
       const lease = await acquireCodexIndexLease(this.filePath);
       try {
         if (!shouldPersist()) return createEmptyQuotaObservationStore();
@@ -999,13 +1189,15 @@ export class QuotaObservationRepository {
           salt: this.salt,
           now: this.now(),
         });
-        if (JSON.stringify(next) !== JSON.stringify(current)) {
-          await saveQuotaObservationStoreAtomic(this.filePath, next);
+        if (!isDeepStrictEqual(next, current)) {
+          await this.saveStore(next);
+        } else {
+          await this.remember(current);
         }
         // Labels belong to this successful response, not a later independent
         // write that could recreate a file removed by clear().
         try {
-          await this.writeScopeLabels(options.scopeLabels ?? [], shouldPersist);
+          await this.writeScopeLabels(scopeLabels, shouldPersist);
         } catch {
           // Naming shared scoped caps is best effort; observations remain valid.
         }
@@ -1046,7 +1238,7 @@ export class QuotaObservationRepository {
           observations,
         };
         if (clearAll || observations.length !== current.observations.length || loaded.droppedRows) {
-          await saveQuotaObservationStoreAtomic(this.filePath, next);
+          await this.saveStore(next);
         }
         if (clearAll) {
           // Keep the canonical empty file. Another Extension Host that appends
@@ -1054,7 +1246,7 @@ export class QuotaObservationRepository {
           // of having its new write deleted by a second lease acquisition.
           await purgeQuotaObservationAuxiliaries(this.filePath);
         }
-        if (scope.provider !== 'codex') {
+        if (scope.provider === undefined || scope.provider === 'claude') {
           // Scope names come only from Claude responses.
           await unlink(this.scopeLabelPath()).catch((error) => {
             if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -1236,4 +1428,154 @@ export function codexQuotaCapturesFromWeeklyObservations(
       flags: orderedUniqueFlags(item.flags),
     };
   });
+}
+
+export function antigravityQuotaCapturesFromLimits(
+  limits: readonly ProviderLimitSnapshot[],
+  captureReason: QuotaCaptureReason = 'refresh',
+): QuotaCapture[] {
+  const captures: QuotaCapture[] = [];
+  for (const snapshot of limits) {
+    const groupText = (snapshot.limitName ?? snapshot.limitId ?? '').toLowerCase();
+    const pool = groupText.includes('gemini') ? 'gemini' : 'claude-gpt';
+    for (const win of snapshot.windows) {
+      const isWeekly = win.windowMinutes === 10_080;
+      const isFiveHour = win.windowMinutes === 300;
+      if (!isWeekly && !isFiveHour) continue;
+      const rawReset = win.resetsAt;
+      const resetAt = typeof rawReset === 'number' && Number.isFinite(rawReset) && rawReset > 0 ? rawReset : null;
+      captures.push({
+        provider: 'antigravity',
+        unattributedEpochSignal: isWeekly
+          ? `antigravity|${pool}|${resetAt ?? 'unknown'}`
+          : `antigravity|${pool}|5h|${resetAt ?? 'unknown'}`,
+        accountAttribution: 'unattributed',
+        observedAt: snapshot.observedAt,
+        periodType: isWeekly ? 'provider-scoped-seven-day' : 'five-hour',
+        sourceWindowId: `pool:${pool}`,
+        usedFraction: Math.max(0, Math.min(1, win.usedPercent / 100)),
+        resetAt,
+        source: 'antigravity-cli-usage',
+        confidence: 'medium',
+        captureReason,
+      });
+    }
+  }
+  return captures;
+}
+
+/**
+ * Reconstruct the freshest shared Antigravity quota snapshot stored in
+ * `quota-observations-v2.json` so peer windows avoid spawning redundant `agy`
+ * CLI processes within the freshness window.
+ */
+export function latestAntigravityQuotaLimits(
+  store: QuotaObservationStoreV2,
+  salt: string,
+): {
+  observedAt: number;
+  limits: ProviderLimitSnapshot[];
+  primary: ProviderLimitSnapshot | null;
+} | null {
+  const pools = [
+    { id: 'gemini', limitId: 'gemini-models', limitName: 'Gemini Models' },
+    { id: 'claude-gpt', limitId: 'claude-and-gpt-models', limitName: 'Claude and GPT models' },
+  ];
+  const periods = [
+    { type: 'five-hour', label: '5h', minutes: 300 },
+    { type: 'provider-scoped-seven-day', label: 'weekly', minutes: 10_080 },
+  ] as const;
+  const latest = new Map<string, QuotaObservationV2>();
+  let observedAt = 0;
+  for (const item of store.observations) {
+    if (item.provider !== 'antigravity' || item.source !== 'antigravity-cli-usage' ||
+        !item.providerWindowFingerprint) continue;
+    const previous = latest.get(item.providerWindowFingerprint);
+    if (!previous || previous.observedAt < item.observedAt) {
+      latest.set(item.providerWindowFingerprint, item);
+    }
+    observedAt = Math.max(observedAt, item.observedAt);
+  }
+
+  const limits: ProviderLimitSnapshot[] = [];
+  let primary: ProviderLimitSnapshot | null = null;
+  let highestUsage = -1;
+  for (const pool of pools) {
+    const windows: ProviderLimitSnapshot['windows'] = [];
+    for (const period of periods) {
+      const fingerprint = providerWindowFingerprint(salt, {
+        provider: 'antigravity',
+        periodType: period.type,
+        sourceWindowId: `pool:${pool.id}`,
+      });
+      const item = fingerprint ? latest.get(fingerprint) : undefined;
+      if (!item || item.observedAt !== observedAt) continue;
+      windows.push({
+        label: period.label,
+        usedPercent: Math.round(item.usedFraction * 1000) / 10,
+        windowMinutes: period.minutes,
+        ...(item.resetAt === null ? {} : { resetsAt: item.resetAt }),
+      });
+    }
+    if (windows.length === 0) continue;
+    const snapshot: ProviderLimitSnapshot = {
+      provider: 'antigravity',
+      limitId: pool.limitId,
+      limitName: pool.limitName,
+      observedAt,
+      source: 'cli-usage',
+      windows,
+      confidence: 'last-observed',
+    };
+    limits.push(snapshot);
+    const worst = Math.max(...windows.map((window) => window.usedPercent));
+    if (worst > highestUsage) {
+      highestUsage = worst;
+      primary = snapshot;
+    }
+  }
+  return primary ? { observedAt, limits, primary } : null;
+}
+
+export function antigravityWeeklyObservations(
+  store: QuotaObservationStoreV2,
+  salt: string,
+): WeeklyQuotaObservation[] {
+  const geminiFingerprint = providerWindowFingerprint(salt, {
+    provider: 'antigravity',
+    periodType: 'provider-scoped-seven-day',
+    sourceWindowId: 'pool:gemini',
+  });
+  const claudeGptFingerprint = providerWindowFingerprint(salt, {
+    provider: 'antigravity',
+    periodType: 'provider-scoped-seven-day',
+    sourceWindowId: 'pool:claude-gpt',
+  });
+  return store.observations
+    .filter((item) =>
+      item.provider === 'antigravity' &&
+      item.periodType === 'provider-scoped-seven-day' &&
+      item.resetAt !== null,
+    )
+    .flatMap((item): WeeklyQuotaObservation[] => {
+      const pool = item.providerWindowFingerprint === geminiFingerprint
+        ? 'gemini'
+        : item.providerWindowFingerprint === claudeGptFingerprint
+          ? 'claude-gpt'
+          : null;
+      if (!pool) return [];
+      return [{
+        provider: 'antigravity',
+        seriesKey: `antigravity-${pool}-weekly`,
+        seriesLabel: pool === 'gemini' ? 'Gemini Models' : 'Claude and GPT models',
+        observedAt: item.observedAt,
+        resetAt: item.resetAt as number,
+        usedPercent: item.usedFraction * 100,
+        accountAttribution: item.accountAttribution,
+        windowId: `antigravity:${pool}`,
+        sourceKey: pool,
+        observationConfidence: item.confidence,
+        flags: [...item.flags],
+      }];
+    });
 }

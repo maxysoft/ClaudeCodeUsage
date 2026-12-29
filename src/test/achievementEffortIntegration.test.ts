@@ -131,9 +131,8 @@ test('actual Codex snapshot owner publishes six bounded effort rows from canonic
   assert.equal(calls.effort, 1);
   assert.equal(calls.files[0], snapshot.files, 'reuse the canonical aggregate census');
   assert.deepEqual(Object.keys(result).sort(), ['pricingVersion', 'referenceDate', 'rows']);
-  assert.equal(result.referenceDate, '2026-10-09');
-  assert.equal(typeof result.pricingVersion, 'string');
-  assert.ok(result.pricingVersion.length > 0);
+  assert.equal(result.referenceDate, '2026-12-13');
+  assert.equal(result.pricingVersion, 'api-reference-2026-12-openai-v1');
   const keys = ['effort', 'processed', 'output', 'qualifyingRoots', 'microUsd', 'amountPositive',
     'pricedTokens', 'unpricedTokens', 'pricingCoverage', 'status', 'valid', 'boundState'].sort();
   for (const row of result.rows) assert.deepEqual(Object.keys(row).sort(), keys);
@@ -364,6 +363,9 @@ test('actual configuration replacement revokes old-view effort DTO before provid
   extension.onConfigurationChanged();
   assert.equal(extension.codexView.currentManifestVerified, false);
   assert.equal(verifiedView.currentManifestVerified, true);
+  assert.equal(typeof verifiedView.readUsageRange, 'function');
+  assert.equal(extension.codexView.readUsageRange, verifiedView.readUsageRange,
+    'withdrawal must retain the date-range reader for the still visible snapshot');
   assert.ok(publications.length > 0);
   for (const publication of publications) {
     assert.equal(publication.verified, false);

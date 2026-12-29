@@ -7,12 +7,14 @@ export interface CombinedDayUsage {
   dateISO: string;
   claudeProcessed: number;
   codexProcessed: number;
+  antigravityProcessed?: number;
   combinedProcessed: number;
 }
 
 export interface CombinedHeatmapTotals {
   claudeProcessed: number;
   codexProcessed: number;
+  antigravityProcessed?: number;
   combinedProcessed: number;
   activeDays: number;
 }
@@ -69,6 +71,14 @@ export function selectCombinedHeatmapWindow(
   const selected: Record<string, CombinedDayUsage> = {};
   let claudeProcessed = 0;
   let codexProcessed = 0;
+  let antigravityProcessed = 0;
+  let hasAntigravity = false;
+  for (const row of Object.values(daily)) {
+    if (row.antigravityProcessed !== undefined) {
+      hasAntigravity = true;
+      break;
+    }
+  }
   let activeDays = 0;
   for (const dateISO of Object.keys(daily).sort((left, right) => left.localeCompare(right))) {
     if (dateISO < startDateISO || dateISO > endDateISO) {
@@ -77,15 +87,18 @@ export function selectCombinedHeatmapWindow(
     const source = daily[dateISO];
     const claudeValue = finiteNonNegative(source.claudeProcessed);
     const codexValue = finiteNonNegative(source.codexProcessed);
-    const combinedProcessed = claudeValue + codexValue;
+    const agValue = hasAntigravity ? finiteNonNegative(source.antigravityProcessed) : 0;
+    const combinedProcessed = claudeValue + codexValue + agValue;
     selected[dateISO] = {
       dateISO,
       claudeProcessed: claudeValue,
       codexProcessed: codexValue,
+      ...(hasAntigravity ? { antigravityProcessed: agValue } : {}),
       combinedProcessed,
     };
     claudeProcessed += claudeValue;
     codexProcessed += codexValue;
+    antigravityProcessed += agValue;
     if (combinedProcessed > 0) {
       activeDays += 1;
     }
@@ -98,7 +111,8 @@ export function selectCombinedHeatmapWindow(
     totals: {
       claudeProcessed,
       codexProcessed,
-      combinedProcessed: claudeProcessed + codexProcessed,
+      ...(hasAntigravity ? { antigravityProcessed } : {}),
+      combinedProcessed: claudeProcessed + codexProcessed + antigravityProcessed,
       activeDays,
     },
   };

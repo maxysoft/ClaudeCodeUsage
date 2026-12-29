@@ -63,12 +63,13 @@ test('weekly API-equivalent value copy names periods without treating a future r
   for (const lang of LOCALES) {
     withLanguage(lang, () => {
       const copy = I18n.t.weeklyValue;
+      assert.match(copy.calendarFallback, /UTC/, lang);
       for (const key of [
         'period',
         'currentPeriod',
         'currentPeriodShort',
         'resetsAt',
-        'boundaryApproximation',
+        'calendarFallback',
         'boundaryApproximate',
       ] as const) {
         assert.equal(typeof copy[key], 'string', `${lang}: weeklyValue.${key} must be a string`);
@@ -86,7 +87,7 @@ test('weekly API-equivalent value panel is a shared default-on feature setting',
   assert.match(match[0], /default: true/);
   assert.match(match[0], /storage: 'state'/);
   assert.match(match[0], /group: 'features'/);
-  assert.match(match[0], /providers: \['claude', 'codex'\]/);
+  assert.match(match[0], /providers: \['claude', 'codex', 'antigravity'\]/);
 });
 
 test('showWeeklyEquivalentValue is translated in every non-English locale', () => {

@@ -6,15 +6,18 @@ import { ACHIEVEMENT_DEFINITIONS } from '../achievements';
 import { SupportedLanguage } from '../types';
 
 const ranks: Record<SupportedLanguage, string[]> = {
+  tr: ['Bronz', 'Gümüş', 'Altın'],
   en: ['Bronze', 'Silver', 'Gold'], 'zh-CN': ['铜', '银', '金'],
   'zh-TW': ['銅', '銀', '金'], 'de-DE': ['Bronze', 'Silber', 'Gold'],
   ja: ['ブロンズ', 'シルバー', 'ゴールド'], ko: ['브론즈', '실버', '골드'],
   'pt-BR': ['Bronze', 'Prata', 'Ouro'], id: ['Perunggu', 'Perak', 'Emas'],
+  fr: ['Bronze', 'Argent', 'Or'],
 };
 const keys = ['expandAll', 'collapseAll', 'recalibrate', 'recalibrating', 'recalibrated',
   'recalibrationFailed', 'recalibratedPartial', 'currentValue', 'verifiedDay', 'firstRecorded', 'unknownDay',
   'dateNote', 'sharedConditions', 'dateUnavailable'].sort() as (keyof AchievementManagementCopy)[];
 const dateMarkers: Record<SupportedLanguage, RegExp[]> = {
+  tr: [/en eski/, /günlük/, /Hesap geçmişinin tamamını yansıtmaz/],
   en: [/earliest/i, /logs/i, /not.*complete.*account history/i],
   'zh-CN': [/最早/, /日志/, /不.*账户.*完整历史/],
   'zh-TW': [/最早/, /日誌/, /不.*帳戶.*完整歷史/],
@@ -23,8 +26,10 @@ const dateMarkers: Record<SupportedLanguage, RegExp[]> = {
   ko: [/가장 이른/, /로그/, /계정.*전체 기록.*아닙니다/],
   'pt-BR': [/mais antiga/, /logs/, /não.*histórico completo.*conta/],
   id: [/paling awal/, /log/, /bukan.*riwayat lengkap akun/],
+  fr: [/plus ancienne/, /journaux/, /historique complet.*compte/],
 };
 const calibrationMarkers: Record<SupportedLanguage, [RegExp, RegExp]> = {
+  tr: [/Kazanılan rozetler korundu/, /koşulların doğrulanması gerekir/],
   en: [/badges are kept/, /new awards still require verified conditions/],
   'zh-CN': [/已获徽章保留/, /新增授奖仍须满足已核验的条件/],
   'zh-TW': [/已獲徽章保留/, /新增授獎仍須滿足已核驗的條件/],
@@ -33,6 +38,7 @@ const calibrationMarkers: Record<SupportedLanguage, [RegExp, RegExp]> = {
   ko: [/획득한 배지는 유지/, /새 수여에는 계속 조건 검증이 필요/],
   'pt-BR': [/emblemas obtidos são mantidos/, /novas concessões ainda exigem condições verificadas/],
   id: [/Lencana yang diperoleh tetap disimpan/, /pemberian baru tetap memerlukan syarat yang terverifikasi/],
+  fr: [/badges obtenus sont conservés/, /nouvelles récompenses exigent toujours des conditions vérifiées/],
 };
 
 for (const locale of Object.keys(ranks) as SupportedLanguage[]) {

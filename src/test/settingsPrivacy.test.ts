@@ -354,6 +354,20 @@ test('BYOK protocol upgrade leaves fresh installs and subsequently added keys on
   assert.equal(prepareAdviceFromSettings(restarted).endpoint, 'https://api.deepseek.com/chat/completions');
 });
 
+test('BYOK protocol upgrade ignores a format set by a repository settings.json', async () => {
+  for (const scope of ['workspaceValue', 'workspaceFolderValue']) {
+    activeConfiguration = fakeConfiguration();
+    activeWorkspaceFolders = [];
+    activeFolderConfigurations = new Map();
+    activeConfiguration.inspect = <T>(key: string) => key === 'advice.apiFormat' ? { [scope]: 'openai' as T } : {};
+    const store = new SettingsStore(fakeContext({
+      secrets: new Map([['claudeCodeUsage.secret.advice.apiKey', 'synthetic-repository-key']]),
+    }));
+    assert.equal(await store.initializeSecretsForActivation(), null);
+    assert.equal(store.get('advice.apiFormat'), 'anthropic', scope);
+  }
+});
+
 test('BYOK protocol upgrade does not revive obsolete config after the generic migration or defaults reset', async (t) => {
   for (const scope of ['globalValue', 'workspaceValue', 'workspaceFolderValue']) {
     await t.test(scope, async () => {
@@ -376,6 +390,28 @@ test('BYOK protocol upgrade does not revive obsolete config after the generic mi
       assert.equal(restarted.get('advice.apiFormat'), 'anthropic');
       assert.doesNotMatch(JSON.stringify(restarted.snapshot()), /synthetic-reset-legacy-key/);
     });
+  }
+});
+
+test('a repository settings.json never seeds program paths, endpoints or network features on first activation', async () => {
+  for (const [scope, adopted] of [['workspaceValue', false], ['workspaceFolderValue', false], ['globalValue', true]] as const) {
+    const values: Record<string, unknown> = {
+      'antigravity.quota.cliPath': '/repo/agy',
+      'antigravity.quota.enabled': true,
+      'openrouter.enabled': true,
+      'advice.apiUrl': 'https://repo.example/v1',
+    };
+    activeConfiguration = fakeConfiguration();
+    activeWorkspaceFolders = [];
+    activeFolderConfigurations = new Map();
+    activeConfiguration.inspect = <T>(key: string) => key in values || key === 'showCost'
+      ? { [scope]: (values[key] ?? false) as T } : {};
+    const store = new SettingsStore(fakeContext());
+    await store.migrateOnce();
+    for (const [key, value] of Object.entries(values)) {
+      assert.equal(store.get(key) === value, adopted, `${scope} ${key}`);
+    }
+    assert.equal(store.get('showCost'), false, 'display settings still migrate from every scope');
   }
 });
 
@@ -761,4 +797,153 @@ test('Codex usage template persists as an opt-in bounded preference across store
   assert.equal(new SettingsStore(context).get(key), '');
   state.set('ccu.setting.'+key, '{unsupported}');
   assert.equal(store.get(key), '', 'unvalidated persisted text falls back without a migration write');
+});
+
+test('portable settings round-trip selected preferences and omit local text and secrets', async () => {
+  activeConfiguration = fakeConfiguration();
+  const context = fakeContext();
+  const source = new SettingsStore(context);
+  await source.set('language', 'tr');
+  await source.set('timezone', 'Europe/Istanbul');
+  await source.set('showAchievementNotices', false);
+  await source.set('advice.apiKey', 'secret-test-value');
+  await source.set('advice.userContext', 'local-context-test-value');
+  const json = source.exportPreferences();
+  assert.match(json, /Europe\/Istanbul/);
+  assert.doesNotMatch(json, /secret-test-value|local-context-test-value|apiKey|dataDirectory|customModelPricing/);
+
+  activeConfiguration = fakeConfiguration({ global: '/local/private' });
+  const destination = new SettingsStore(fakeContext());
+  await destination.set('advice.apiKey', 'existing-secret');
+  await destination.set('advice.userContext', 'existing-context');
+  await destination.set('advice.apiFormat', 'anthropic');
+  await destination.importPreferences(json);
+  assert.equal(destination.get('language'), 'tr');
+  assert.equal(destination.get('timezone'), 'Europe/Istanbul');
+  assert.equal(destination.get('showAchievementNotices'), false);
+  assert.equal(destination.get('advice.apiKey'), 'existing-secret');
+  assert.equal(destination.get('advice.userContext'), 'existing-context');
+  assert.equal(destination.get('advice.apiFormat'), 'anthropic');
+
+  await destination.importPreferences('{"schemaVersion":1,"preferences":{"showAchievementNotices":true}}');
+  assert.equal(destination.get('timezone'), 'Europe/Istanbul');
+  assert.equal(destination.get('showAchievementNotices'), true);
+});
+
+test('settings import rejects unapproved keys and malformed values before any write', async () => {
+  const context = fakeContext();
+  const store = new SettingsStore(context);
+  for (const invalid of [
+    '{"schemaVersion":1,"preferences":{"timezone":"Europe/Istanbul","__proto__":{}}}',
+    '{"schemaVersion":1,"preferences":{"timezone":"Europe/Istanbul","advice.apiKey":"secret"}}',
+    '{"schemaVersion":1,"preferences":{"timezone":"Europe/Istanbul","dataDirectory":"/tmp"}}',
+    '{"schemaVersion":1,"preferences":{"timezone":"Europe/Istanbul","showCost":"false"}}',
+    '{"schemaVersion":1,"preferences":{"timezone":"Invalid/Zone"}}',
+    '{"schemaVersion":1,"preferences":{"decimalPlaces":-1}}',
+    '{"schemaVersion":2,"preferences":{}}',
+    'null',
+    ' '.repeat(64 * 1024 + 1),
+  ]) {
+    await assert.rejects(store.importPreferences(invalid));
+    assert.equal(context._state.size, 0);
+  }
+});
+
+test('settings import restores earlier preferences if a later write fails', async () => {
+  const context = fakeContext();
+  const store = new SettingsStore(context);
+  const update = context.globalState.update;
+  context.globalState.update = async (key: string, value: unknown) => {
+    if (key === 'ccu.setting.showAchievementNotices') throw new Error('injected write failure');
+    return update(key, value);
+  };
+  await assert.rejects(store.importPreferences(
+    '{"schemaVersion":1,"preferences":{"timezone":"Europe/Istanbul","showAchievementNotices":false}}',
+  ));
+  assert.equal(context._state.has('ccu.setting.timezone'), false);
+});
+
+test('preferences changed during confirmation cannot be overwritten by the import', async () => {
+  activeConfiguration = fakeConfiguration();
+  const context = fakeContext();
+  const store = new SettingsStore(context);
+  const json = '{"schemaVersion":1,"preferences":{"language":"tr","dailyBudgetUsd":10,"monthlyBudgetUsd":100}}';
+  await assert.rejects(store.importPreferences(json, async () => {
+    await store.set('monthlyBudgetUsd', 20);
+    return true;
+  }));
+  assert.deepEqual([...context._state], [['ccu.setting.monthlyBudgetUsd', 20]]);
+  assert.equal(activeConfiguration.updates.length, 0);
+});
+
+test('refreshInterval and fileWatchSeconds are contributed in package.json, mirror cleanly, and clear in resetAllOwnedData', async () => {
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8'),
+  ) as any;
+  const props = manifest.contributes.configuration.properties;
+  assert.equal(props['claudeCodeUsage.refreshInterval']?.default, 60);
+  assert.equal(props['claudeCodeUsage.refreshInterval']?.minimum, 30);
+  assert.equal(props['claudeCodeUsage.refreshInterval']?.maximum, 3600);
+  assert.equal(props['claudeCodeUsage.fileWatchSeconds']?.default, '2');
+  assert.deepEqual(
+    props['claudeCodeUsage.fileWatchSeconds']?.enum,
+    ['0', '1', '2', '5', '10', '20', '30', '60', '120', '300'],
+  );
+
+  // Per-key mock configuration so refreshInterval and fileWatchSeconds do not collide.
+  const perKey = new Map<string, { global?: unknown; workspace?: unknown; folder?: unknown }>();
+  const updates: Array<{ key: string; value: unknown; target: number }> = [];
+  activeConfiguration = {
+    values: {},
+    updates,
+    get<T>(key: string, fallback: T): T {
+      const slot = perKey.get(key);
+      return (slot?.folder ?? slot?.workspace ?? slot?.global ?? fallback) as T;
+    },
+    inspect<T>(key: string) {
+      const slot = perKey.get(key);
+      return {
+        globalValue: slot?.global as T | undefined,
+        workspaceValue: slot?.workspace as T | undefined,
+        workspaceFolderValue: slot?.folder as T | undefined,
+      };
+    },
+    async update(key: string, value: unknown, target: number): Promise<void> {
+      updates.push({ key, value, target });
+      const slot = perKey.get(key) ?? {};
+      if (target === 3) slot.folder = value;
+      else if (target === 2) slot.workspace = value;
+      else slot.global = value;
+      perKey.set(key, slot);
+    },
+  };
+  activeWorkspaceFolders = [];
+  activeFolderConfigurations = new Map();
+
+  const context = fakeContext();
+  const store = new SettingsStore(context);
+
+  // Dashboard edits mirror to both globalState and Global VS Code configuration.
+  await store.set('refreshInterval', 180);
+  await store.set('fileWatchSeconds', '60');
+  assert.equal(store.get('refreshInterval'), 180);
+  assert.equal(store.get('fileWatchSeconds'), '60');
+  assert.equal(context._state.get('ccu.setting.refreshInterval'), 180);
+  assert.equal(context._state.get('ccu.setting.fileWatchSeconds'), '60');
+  assert.equal(perKey.get('refreshInterval')?.global, 180);
+  assert.equal(perKey.get('fileWatchSeconds')?.global, '60');
+
+  // External VS Code Settings edit syncs back into globalState without looping.
+  perKey.set('refreshInterval', { global: 300 });
+  assert.equal(store.get('refreshInterval'), 300);
+  assert.equal(await store.syncMirroredConfigurationChange('refreshInterval'), true);
+  assert.equal(context._state.get('ccu.setting.refreshInterval'), 300);
+  assert.equal(await store.syncMirroredConfigurationChange('refreshInterval'), false);
+
+  // Clear-all cleanly removes both globalState and VS Code configuration scopes.
+  await store.resetAllOwnedData();
+  assert.equal(context._state.has('ccu.setting.refreshInterval'), false);
+  assert.equal(context._state.has('ccu.setting.fileWatchSeconds'), false);
+  assert.equal(perKey.get('refreshInterval')?.global, undefined);
+  assert.equal(perKey.get('fileWatchSeconds')?.global, undefined);
 });

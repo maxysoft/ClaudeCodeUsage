@@ -601,6 +601,27 @@ test('a transient read error never lets append or scoped clear overwrite the sto
   assert.equal(await readFile(file, 'utf8'), original);
 });
 
+test('a transient read error is never cached as an empty snapshot', async () => {
+  const root = path.join(os.tmpdir(), `ccu-quota-snapshot-${process.pid}-${Math.random().toString(16).slice(2)}`);
+  await mkdir(root, { recursive: true });
+  const file = path.join(root, 'quota-observations-v2.json');
+  await new QuotaObservationRepository(file, SALT, () => NOW).append([capture({ observedAt: NOW - HOUR, usedFraction: 0.2 })]);
+  const repository = new QuotaObservationRepository(file, SALT, () => NOW);
+  const fsPromises = require('node:fs/promises');
+  const realReadFile = fsPromises.readFile;
+  fsPromises.readFile = async (target: unknown, ...rest: unknown[]) => {
+    if (target === file) throw Object.assign(new Error('synthetic lock'), { code: 'EBUSY' });
+    return realReadFile(target, ...rest);
+  };
+  try {
+    assert.equal((await repository.loadIfChanged()).observations.length, 0);
+  } finally {
+    fsPromises.readFile = realReadFile;
+  }
+  assert.equal((await repository.append([])).observations.length, 1);
+  assert.equal((await repository.loadIfChanged()).observations.length, 1);
+});
+
 test('a corrupt store whose quarantine rename fails is never overwritten', async () => {
   const root = path.join(os.tmpdir(), `ccu-quota-quarantine-fail-${process.pid}-${Math.random().toString(16).slice(2)}`);
   await mkdir(root, { recursive: true });

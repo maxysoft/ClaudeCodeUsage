@@ -2,7 +2,47 @@
 
 All notable changes to this fork compared to upstream
 [`jack21/ClaudeCodeUsage`](https://github.com/jack21/ClaudeCodeUsage) (last
-upstream merge: 2.5.1 / `a5bc41d`). Format follows [Keep a Changelog](https://keepachangelog.com).
+upstream merge: 2.6.3 / `0340693`). Format follows [Keep a Changelog](https://keepachangelog.com).
+
+## [2.19.0] — 2026-12-29
+
+### Added (merged from upstream v2.5.2 to v2.6.3)
+
+- **Antigravity (Beta)** — a third provider tab with local usage, sessions, projects, analysis and achievements. It reads local Antigravity logs only. The optional quota view runs the official `agy` command and is off by default.
+- **One time range for the dashboard** — Today, 7 days, 30 days, All Time or custom dates apply to every tab. Overview replaces the separate Today, Month and All tabs. This Week stays as its own Claude tab and follows the billing week.
+- **Sessions** — open Sessions from a heatmap day, model, project or branch, and read a Claude conversation in a side drawer.
+- **Annual Review, Release Recap and Project history** — local summaries by year, between two Git tags, and per project. Cards are saved as PNG, SVG or Markdown on your machine. Project activity in the VS Code Timeline is off by default.
+- **Budgets, reports and settings backup** — daily and monthly USD budgets with optional alerts, CSV and JSON reports, and a settings file for other installations. Keys, advice destinations, paths and `openrouter.enabled` are never exported.
+- **Status bar and sidebar** — show two or three providers side by side, add `{5h.eta}` to the quota text, or turn on hover actions, a provider summary and the Usage Companion sidebar. All are optional; the three cost segments stay the default.
+- **Prices** — `customModelPricing` sets your own model prices, also for Codex aliases such as `gateway/team:model`. Gemini models have prices.
+- **Achievements** — 68 display themes with 254 award conditions, including Antigravity, cross-provider and Claude work-style series. Earned badges keep the price reference they were earned with.
+- **Turkish and French** — both languages also cover the fork's own texts.
+
+### Changed (fork-specific)
+
+- **Claude credentials stay read-only** — upstream's token refresh and Keychain write code (#149, #168) is not merged. The logout that upstream 2.6.3 fixes cannot happen here.
+- **Prices** — where both projects price a model differently, the fork keeps the published price it verified on 2026-12-29. Upstream's 1.1× factor for `eu` is left out because Anthropic publishes it for `us` only. With the AWS Bedrock price table, fast mode adds no surcharge.
+- **Share setup** links to this repository instead of upstream's marketplace pages.
+- **Attribution scopes follow the time range** — in Insights, the Week and Month scopes only count days inside the selected time range. This is upstream's behaviour; choose 7 or 30 days to see the full period.
+
+### Fixed
+
+- **Claude index on disk** — the new saved index also keeps MCP server and tool names, and an index written by the upstream extension is not reused.
+- **Unreadable files** — one unreadable Codex `.jsonl.zst` no longer blocks reuse of another window's index or the first achievement update after a start. A failed quota history read is no longer remembered as an empty history.
+
+### Security
+
+- **Settings of an opened folder** — on first start, a project's `.vscode/settings.json` could set the advice API URL or the `agy` program path for all projects. These settings are now taken over from your user settings only.
+- **Custom `agy` path** — setting it from the dashboard asks in a VS Code dialog that shows the exact path.
+- **Antigravity model names** — free text in a log can no longer reach the saved index as a model name.
+
+### Upgrade note
+
+Going back to 2.18.2 leaves the files `claude-index-v1-*` and `antigravity-index-v1-*` in the extension's storage folder. They hold usage numbers, model, tool and branch names, and no conversation text. "Clear all extension-derived data" in this version removes them.
+
+### Upstream alignment
+
+Aligned with `jack21/ClaudeCodeUsage` v2.6.3 (`0340693`).
 
 ## [2.18.2] — 2026-12-29
 
@@ -23,7 +63,7 @@ upstream merge: 2.5.1 / `a5bc41d`). Format follows [Keep a Changelog](https://ke
 
 ### Upstream alignment
 
-Still aligned with `jack21/ClaudeCodeUsage` v2.5.1 (`a5bc41d`). Upstream 2.5.2 to 2.6.3 is not merged yet.
+Still aligned with `jack21/ClaudeCodeUsage` v2.5.1 (`a5bc41d`). Upstream 2.5.2 to 2.6.3 was not merged yet.
 
 ## [2.18.1] — 2026-11-15
 

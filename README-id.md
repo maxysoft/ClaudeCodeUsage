@@ -1,6 +1,6 @@
 # Claude Code Usage
 
-🌐 **Bahasa**: [🏠 Main](README.md) | [English](README-en.md) | [Deutsch](README-de-DE.md) | [繁體中文](README-zh-TW.md) | [简体中文](README-zh-CN.md) | [日本語](README-ja.md) | [한국어](README-ko.md) | [Português (Brasil)](README-pt-BR.md) | **Bahasa Indonesia**
+🌐 **Bahasa**: [🏠 Main](README.md) | [English](README-en.md) | [Deutsch](README-de-DE.md) | [繁體中文](README-zh-TW.md) | [简体中文](README-zh-CN.md) | [日本語](README-ja.md) | [한국어](README-ko.md) | [Português (Brasil)](README-pt-BR.md) | **Bahasa Indonesia** | [Türkçe](README-tr.md) | [Français](README-fr.md)
 
 ---
 
@@ -16,9 +16,10 @@
 
 - Halaman pencapaian Claude dan Codex memakai tata letak baru yang konsisten. Ilustrasi tetap berukuran penuh dengan ornamen tingkat di tepinya; kartu berbagi mengutamakan gambar dalam baris lencana yang rata tengah, tanpa mengubah syarat penghargaan.
 - Grafik proyek mengelompokkan rentang 30/90 hari terpilih, subtotal Token yang terindeks, dan cakupan di atas legenda serta grafik yang sejajar. Tanggal terbaru ditampilkan terlebih dahulu dan posisi gulir pengguna dipertahankan. Tampilan hari/minggu/bulan, filter proyek, serta perbedaan nilai tidak diketahui, nol, dan subtotal parsial tetap tersedia.
-- Berbagi nilai uang menyediakan tata letak ringkas opsional; standar tetap menjadi bawaan. Nilai Claude dan Codex terpisah. Perubahan pengaturan memerlukan pratinjau baru yang diterima; byte SVG tersimpan dibaca ulang dan dibandingkan dengan pratinjau tersebut.
+- Berbagi nilai uang menyediakan tata letak ringkas opsional; standar tetap menjadi bawaan. Nilai setiap penyedia ditampilkan terpisah. Perubahan pengaturan memerlukan pratinjau baru yang diterima; byte SVG tersimpan dibaca ulang dan dibandingkan dengan pratinjau tersebut.
 - Pencapaian volume dan nilai per penyedia selama tujuh hari memakai jendela bergulir tujuh hari kalender yang telah berakhir. Penghargaan lama mempertahankan catatan dan ditandai sebagai aturan lama; bukti yang kurang tidak menghasilkan tanggal buatan. Siklus reset kuota sebenarnya tidak berubah.
-- Analisis Claude dan Codex menampilkan angka utama dalam rentang yang sama terlebih dahulu, lalu pengamatan, bukti, dan saran. Keluaran per jam berlalu dan perubahan penggunaan teramati tetap nonaktif secara default; cakupan parsial tetap terlihat. Keluaran per jam bukan TPS generasi, dan perubahan tidak membuktikan sebab.
+- Codex menyertakan penggunaan GPT-6.3 Astra dalam pencapaian berdasarkan nilai setara API dan biaya per tingkat upaya penalaran. Lencana yang sudah diperoleh tetap menggunakan acuan harga semula.
+- Analisis Claude, Codex, dan Antigravity menampilkan angka utama untuk periode yang dipilih, lalu pengamatan, bukti, dan saran. Keluaran per jam berlalu dan perubahan penggunaan teramati tetap nonaktif secara default; cakupan parsial tetap terlihat. Keluaran per jam bukan TPS generasi, dan perubahan tidak membuktikan sebab.
 - Codex dapat menampilkan input, output, dan cache bersama lewat `codex.statusBarUsageFormat` opsional; kosong mempertahankan metrik saat ini. Lihat [detail format](CHANGELOG.md).
 
 Pembaruan ini mempertahankan pemrosesan penggunaan lokal. Kredensial Claude tetap hanya-baca; ekstensi tidak pernah memperbaruinya. Lihat [data lokal dan pembersihan](LOCAL-DATA.md).
@@ -69,7 +70,69 @@ Lima gambar v2.3 ini menggunakan renderer produksi, data sintetis, dan variabel 
 - **Harga multi-vendor** — Opus 4.x / Sonnet 4.x / Haiku 4.5 diverifikasi terhadap harga publik Anthropic; tarif referensi untuk OpenAI / Gemini / DeepSeek / Kimi / GLM / Qwen dengan fallback berbasis family model. `Refresh Token Pricing` menarik data LiteLLM langsung.
 - **Personalisasi** — bahasa, zona waktu, angka desimal, angka ringkas, pengelompokan proyek, toggle penyegaran otomatis dashboard.
 
+## Yang baru di v2.6
+
+- **Anggaran dan ekspor** — atur anggaran per hari atau per bulan, notifikasi opsional, cadangan pengaturan, serta ekspor CSV/JSON semua sesi terindeks pada rentang terpilih untuk Claude, Codex, dan Antigravity (mempertahankan alias model Codex ber-namespace). Perbandingan memisahkan estimasi tiap penyedia. Codex mendukung GPT-6.3 Astra dan `customModelPricing`; Antigravity mendukung Gemini Helium untuk estimasi dan pencapaian, tetap menjaga referensi penghargaan lama.
+- **Indeks Claude dan analisis** — indeks lokal terkompresi dan inkremental di latar belakang dengan memori/I/O lebih rendah serta pembersihan worker diam. Menampilkan token penalaran, cache, upaya, dan subagen jika tersedia. Analisis Codex dan Antigravity mengikuti tata letak Claude memakai metrik lokal.
+- **Pencapaian dan kuota** — pencapaian Antigravity, lintas penyedia, dan gaya kerja Claude, dengan riwayat lokal Antigravity dalam kalibrasi ulang. `{5h.eta}` memperkirakan waktu habis kuota 5 jam Claude, dengan prakiraan yang dapat dibuka dan label singkat periode/cakupan mingguan.
+- **Bilah status dan panel samping** — aktifkan tindakan cepat saat hover, ringkasan penyedia, atau panel samping penggunaan. Tampilkan dua atau tiga penyedia aktif (seperti Codex + Antigravity) menurut kuota mingguan/5 jam atau metrik lokal; Otomatis tetap bawaan.
+- **Tanggal dan berbagi** — pilih rentang tanggal bersama di atas data. Perbandingan tampil sebelum alat berbagi dengan ekspor lokal SVG dan PNG. Peta panas menampilkan subtotal penggunaan yang memiliki harga saat sebagian tarif hilang, tanpa garis putus-putus.
+- **Sesi dan pengaturan** — buka sesi dari tanggal, model, proyek, atau branch serta baca percakapan Claude di panel geser. Cari pengaturan, pratinjau format bilah status, ubah harga model (termasuk alias Codex), dan salin ringkasan pengaturan bersih. Antigravity menandai proyek perkiraan satu folder.
+
+Lihat [catatan perubahan](CHANGELOG.md) dan [data lokal dan privasi](LOCAL-DATA.md).
+
+## Aktivitas dan ulasan proyek
+
+### Riwayat proyek
+
+Buka riwayat di **Ruang kerja → Proyek** atau jalankan **Claude Code Usage: Riwayat proyek** di VS Code. Pilih rentang tanggal, buka hari aktif lalu lihat ringkasan sesi. Tekan Esc untuk kembali ke hari yang sama. Tanggal pertama dan terakhir berasal dari indeks lokal. Pencocokan proyek Antigravity ditandai sebagai perkiraan. Repositori Codex yang terdaftar terpisah dapat dipilih di panel riwayat. Git tidak diperlukan.
+
+Tombol menampilkan jumlah tonggak dan hari aktif dalam rentang yang dipilih. Buka tanggal tertentu atau aktivitas terbaru dalam rentang itu. Jika sebagian ID sesi tidak tersedia, hanya sesi tertaut yang ditampilkan dan jumlah keseluruhan tetap tidak diketahui. Petunjuk folder dari cache Claude saja tidak membuktikan aktivitas proyek.
+
+### Aktivitas proyek di linimasa
+
+Di VS Code 1.145 atau yang lebih baru dengan API linimasa stabil, jalankan **Tampilkan atau sembunyikan aktivitas AI proyek di linimasa** dari Palet Perintah. Fitur ini nonaktif secara default, hanya berlaku untuk jendela saat ini, dan kembali nonaktif saat dimuat ulang.
+
+Di Explorer, klik kanan folder akar ruang kerja lokal lalu pilih **Open Timeline**, atau pilih **Pin Workspace Timeline** dari menu linimasa. Pilih tanggal untuk melihat sesi pada salinan proyek tersebut. Pilih sesi lalu tekan **Enter** untuk melihat ringkasan penggunaan sesi hari itu secara lokal. Setelah selesai, pilih **Kembali ke daftar sesi**. Isi percakapan tetap tertutup. Hanya hari dengan sesi terindeks dan waktu aktivitas yang tercatat yang ditampilkan. Nomor membedakan folder akar bernama sama. Lihat [cakupan dan privasi](LOCAL-DATA.md).
+
+### Ulasan Tahunan
+
+Jalankan **Ulasan Tahunan** dari Palet Perintah. Jika fitur berbagi aktif,
+tombolnya juga ada di **Bagikan & bandingkan** untuk beberapa alat atau di
+**Ringkasan → Sepanjang Waktu** untuk satu alat.
+
+Pilih tahun, lalu baca atau lewati bagian tentang hari aktif dan keluarga
+model. Tahun berjalan mencakup hari ini sesuai zona waktu yang Anda atur.
+Buka bulan yang memiliki catatan untuk melihat tanggal aktif dan jumlah
+alat yang tercatat setiap hari. Setiap hari dihitung sekali. Catatan harian
+tidak menunjukkan apakah alat tersebut berjalan bersamaan.
+
+Pilih antara **3 tema visual** (*Obsidian Telemetry*, *Editorial Paper*, *Aurora Bento*)
+dan **4 tata letak** — **Profil Lengkap** (bawaan; dapat memuat metrik penggunaan, label model
+yang diizinkan, tanggal puncak, dan estimasi setara API berlabel), **Engineering** (menyembunyikan
+biaya), **Banner GitHub** (16:9 dengan peta panas 52 minggu), dan mode **Anonim** ketat (hanya
+hitungan, dengan opsi menyertakan nama bulan dengan hari aktif terbanyak) — lalu simpan atau salin
+PNG 2× lokal, simpan SVG, atau salin Markdown README sesuai tata letak. Semua kartu dibuat secara
+lokal dan tidak pernah diunggah.
+[Data pada kartu](LOCAL-DATA.md#annual-review)
+
+### Ringkasan rilis dan kredit penutup
+
+Di ruang kerja lokal tepercaya, jalankan **Ringkasan rilis dan kredit penutup** dari
+Palet Perintah. Pilih direktori utama repositori dan dua tag Git. Ringkasan
+menampilkan jumlah commit baru, hari dengan commit, dan hari penggunaan AI
+pada proyek secara terpisah. Penggunaan AI hanya dihitung untuk hari
+yang tercakup sepenuhnya dalam periode pilihan. Catatan ini tidak menunjukkan siapa penulis kode.
+
+Baca daftar kredit atau putar dan jeda tayangannya. Periksa
+[pratinjau yang secara default anonim](LOCAL-DATA.md#release-recap-and-credits)
+sebelum menyalin Markdown untuk GitHub Release atau menyimpan kartu statis
+dalam format SVG. Ekstensi tidak mengunggah apa pun.
+
 ## Yang baru di v2.5
+
+<details>
+<summary>v2.5 · pencapaian lokal, laju kuota, dan riwayat terkompresi</summary>
 
 - **Pencapaian lokal** — lihat lencana, progres, dan target berikutnya. Aktif secara default;
   nonaktifkan Local achievements di pengaturan (`enableAchievements`). Tanggal berasal dari
@@ -85,6 +148,15 @@ Lima gambar v2.3 ini menggunakan renderer produksi, data sintetis, dan variabel 
 
 Lihat [catatan perubahan](CHANGELOG.md) dan [data lokal dan privasi](LOCAL-DATA.md)
 untuk batas cakupan tanggal, ekspor, penyimpanan, dan kuota.
+
+</details>
+
+## Antigravity (Beta)
+
+- **Pengindeksan transkrip lokal baca-saja** — membaca `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` dan `~/.gemini/antigravity-cli/...` (atau `antigravity.dataDirectory`) secara inkremental tanpa menyentuh berkas SQLite Antigravity.
+- **Kuota resmi `agy` opsional** — nonaktif secara default (`antigravity.quota.enabled`); bila diaktifkan, menjalankan `agy -p /usage --output-format json` lokal secara baca-saja untuk kuota pool dan Nilai Setara Mingguan.
+- **Harga model bawaan & kustom** — menyertakan tarif Google Standard untuk Gemini Helium (`gemini-helium`, termasuk `low`/`medium`/`high`/`xhigh`) dan referensi pencapaian Google Desember 2026 (mempertahankan lencana lama); gunakan JSON `customModelPricing` opsional untuk model lainnya, sementara model tanpa harga tetap ditandai Unpriced (`—`).
+- **Perbandingan & peta panas 3 penyedia** — menambah tab `Antigravity (Beta)` dan `Compare` serta berbagi peta panas 3 penyedia (`claude`, `codex`, `antigravity`, `both`, `all`). Lihat [data lokal dan privasi](LOCAL-DATA.md).
 
 ## Yang baru di v2.4
 
@@ -180,9 +252,13 @@ Juga tersedia di [Open VSX Registry](https://open-vsx.org/extension/GrowthJack/c
 
 ## Konfigurasi
 
+Gunakan **Ekspor pengaturan** dan **Impor pengaturan** pada tab Pengaturan untuk memindahkan preferensi portabel melalui file JSON. Kredensial, jalur lokal, teks bebas, dan data penggunaan tetap berada di instalasi asal.
+
+Pilih `tr` untuk bahasa Turki atau biarkan `auto` mengikuti VS Code. Daftar zona waktu umum mencakup **(UTC+03:00) İstanbul** (`Europe/Istanbul`).
+
 Buka Settings (`Ctrl+,`) dan cari **`Claude Code Usage`**. Semua pengaturan bersifat opsional. Yang paling berguna:
 
-- `language` — bahasa UI (`auto` / `en` / `de-DE` / `zh-TW` / `zh-CN` / `ja` / `ko` / `pt-BR` / `id`).
+- `language` — bahasa UI (`auto` / `en` / `de-DE` / `zh-TW` / `zh-CN` / `ja` / `ko` / `pt-BR` / `id` / `tr` / `fr`).
 - `timezone` — zona waktu IANA untuk tampilan tanggal (mis. `Asia/Jakarta`).
 - `usageLimitTracking` — tampilkan indikator kuota 5 jam / mingguan yang sebenarnya.
 - `showCost` / `showContext` — nyalakan/matikan item biaya dan indikator pengisian jendela konteks (seperti `/context`) di status bar.
@@ -236,7 +312,9 @@ faktor pengali agar hasilnya menyerupai cache itu.
 
 ## Kredit
 
-Daftar lengkap penulis PR dan pelapor issue ada di [Credits README utama](README.md#credits), dengan PR yang digabung dibedakan dari usulan yang belum digabung.
+Terima kasih kepada [@ramazansancar](https://github.com/ramazansancar) atas terjemahan bahasa Turki,
+penerapan tarif model sesuai tanggal penggunaan, dan fitur pencadangan pengaturan dasbor ([#153](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/pull/153)).
+[Daftar kontributor di README utama](README.md#credits) membedakan PR yang digabungkan, laporan masalah, dan usulan yang tidak digabungkan.
 
 Dibuat oleh [@jack21](https://github.com/jack21) dan dikelola oleh [@Carl723000](https://github.com/Carl723000). Berlisensi MIT.
 

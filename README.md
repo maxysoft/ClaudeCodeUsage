@@ -3,11 +3,11 @@
 [![Latest Release](https://img.shields.io/github/v/release/maxysoft/ClaudeCodeUsage?style=flat-square&label=Latest%20Release)](https://github.com/maxysoft/ClaudeCodeUsage/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](https://opensource.org/licenses/MIT)
 
-**Track Claude Code and OpenAI Codex usage locally in VS Code.** See today's
-tokens in the status bar, remaining quota, cache usage, project and session
-trends, and optional usage advice in one dashboard. Install from the
-[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=growthjack.claude-code-usage)
-or [Open VSX](https://open-vsx.org/extension/GrowthJack/claude-code-usage).
+**Track Claude Code, OpenAI Codex, and Antigravity usage locally in VS Code, Cursor, Windsurf, and Open VSX editors.** See today's
+tokens in the status bar, remaining 5-hour/weekly quota, cache efficiency, project and session
+trends, multi-theme Annual Review cards, and optional usage advice in one local-first dashboard.
+
+**Install:** download the `.vsix` from the [latest GitHub Release](https://github.com/maxysoft/ClaudeCodeUsage/releases/latest). See [Install](#install).
 
 The extension reads local provider logs. **Processed** Codex tokens include
 input and output; **uncached usage** excludes cached input, and quota is the
@@ -28,7 +28,9 @@ bar. See [features](#features-at-a-glance), [privacy](#privacy),
 [日本語](README-ja.md) ·
 [한국어](README-ko.md) ·
 [Português (Brasil)](README-pt-BR.md) ·
-[Bahasa Indonesia](README-id.md)
+[Bahasa Indonesia](README-id.md) ·
+[Türkçe](README-tr.md) ·
+[Français](README-fr.md)
 
 ---
 
@@ -36,9 +38,10 @@ bar. See [features](#features-at-a-glance), [privacy](#privacy),
 
 - Claude and Codex achievement pages share a clearer layout. Artwork keeps its full size with rank ornaments around its edges; sharing cards put artwork first with centered badge rows, preserving award eligibility.
 - Projects groups the selected 30/90-day range, indexed Token subtotal and coverage above aligned legends and charts. Recent dates appear first and your scroll position is remembered. Day/week/month views, project filters and unknown/zero/partial distinctions remain available.
-- Amount sharing offers an optional compact layout; standard remains the default. Claude and Codex amounts stay separate. Changed settings require a new accepted preview, and saved SVG bytes are read back and checked against that preview.
+- Amount sharing offers an optional compact layout; standard remains the default. Each provider’s amount is shown separately. Changed settings require a new accepted preview, and saved SVG bytes are read back and checked against that preview.
 - Seven-day volume and provider amount achievements use completed rolling seven-civil-day windows. Existing awards keep their original records and are labelled as legacy rules; missing evidence does not invent dates. Actual quota reset cycles remain unchanged.
-- Claude and Codex analysis leads with same-range key numbers, then observations, evidence and advice. Optional output-per-elapsed-hour and observed-usage-change diagnostics remain off by default; partial coverage stays visible. Hourly output is not generation TPS, and changes do not establish causes.
+- Codex includes GPT-6.3 Astra in API-equivalent achievement totals and costs by reasoning effort. Earned badges keep their original price reference.
+- Analysis for Claude, Codex and Antigravity starts with key figures for the selected dates, followed by observations, evidence and advice. Optional output-per-elapsed-hour and observed-usage-change diagnostics remain off by default; partial coverage stays visible. Hourly output is not generation TPS, and changes do not establish causes.
 - Codex can show input, output and cache usage together with optional `codex.statusBarUsageFormat`; empty keeps the current metric. See [format details](CHANGELOG.md).
 
 These updates preserve local usage processing. Claude credentials stay read-only; the extension never refreshes them. See [local data and clearing](LOCAL-DATA.md).
@@ -55,6 +58,14 @@ These updates preserve local usage processing. Claude credentials stay read-only
   sharing is on by default but can be disabled, and GitHub publication is separate.
 - **Local first:** source logs stay provider-owned; optional AI advice requires
   an explicit request preview and separate Send action.
+- **Works where you code:** runs on VS Code, Cursor, Windsurf, Antigravity, and other Open VSX editors; supports Amazon Bedrock, custom gateway pricing/aliases, and complements CLI trackers like `ccusage` with a persistent status-bar quota gauge and interactive dashboard.
+
+| Area | Supported out of the box |
+| --- | --- |
+| **Editors** | VS Code (Marketplace), Cursor, Windsurf, Antigravity, VSCodium, and other Open VSX IDEs |
+| **AI Coding Tools** | Claude Code (`~/.claude`), OpenAI Codex (`~/.codex`), Antigravity (local trajectory logs) |
+| **API & Gateways** | Direct Anthropic / OpenAI, Amazon Bedrock (`aws-bedrock-in-region`), custom model pricing & aliases |
+| **Complements CLI Trackers** | Pairs naturally with CLI tools like `ccusage` — adds an always-visible 5h/weekly quota gauge in the status bar, session transcript drawer, cache-lifetime diagnostics, and local Annual Review cards |
 
 ## Screenshots
 
@@ -131,9 +142,9 @@ Hover the quota indicator for a breakdown:
 chart, hourly breakdown, cache hit rate, cost composition by token type,
 plus per-model and per-day tables below.*
 
-### Content tab — where your tokens actually go
+### Insights — where your tokens actually go
 
-![Content tab](images/v2-content-en.png)
+![Insights](images/v2-content-en.png)
 
 *Estimated breakdown of which content consumes tokens — your prompts vs.
 tool results (by tool) vs. assistant output / thinking. This is the lever
@@ -190,7 +201,72 @@ real account or an installed-VSIX capture.*
 
 ---
 
+## What's new in 2.6
+
+- **Budgets and exports** — set daily or monthly budgets, opt into alerts, back up settings, and export CSV/JSON covering all indexed sessions in the selected range across Claude, Codex, and Antigravity (keeping qualified Codex model aliases). Compare separates per-provider estimates. Codex supports GPT-6.3 Astra and qualified `customModelPricing` overrides; Antigravity supports Gemini Helium for estimates and achievements while keeping prior badge price books.
+- **Indexing and analysis** — a background worker keeps a compressed incremental Claude index with lower memory and disk I/O and idle cleanup. Inspect thinking tokens, cache lifetimes, effort, and subagents when logged. Codex and Antigravity share Claude’s Analysis layout using only each provider’s local metrics.
+- **Achievements and quota** — discover Antigravity, cross-provider, and Claude work-style achievements, with local Antigravity history included in recalibration. Add `{5h.eta}` to Claude’s status format for estimated time to 5-hour quota exhaustion, expand the forecast under usage, and view short period/coverage labels on weekly estimates.
+- **Status bar and sidebar** — enable hover quick actions, a provider summary, or the Usage Companion sidebar. Show any two or all three enabled providers in the status bar (such as Codex + Antigravity) with weekly/5-hour quota used or each provider’s usage metric; Auto stays the default.
+- **Dates and sharing** — pick a shared date range above the data. Compare appears before sharing tools with local SVG and PNG export. Shared heatmaps label the priced subtotal when rates are missing, without dashed cell outlines.
+- **Drill-down and Settings** — jump from date, model, project, or branch into Sessions and open Claude transcripts in a drawer. Search Settings, preview status formats, edit model prices (including Codex aliases), and copy a sanitized setup summary. Antigravity marks inferred single-folder projects.
+
+See the [changelog](CHANGELOG.md) and [local data and privacy](LOCAL-DATA.md).
+
+## Project activity and reviews
+
+### Project history
+
+In **Workspaces → Projects**, open a project's history or run **Claude Code Usage: Project history** in VS Code. Pick a date range, expand an active day and open a session summary. Escape returns to the same day. The first and latest dates cover locally indexed records. Antigravity project matches are inferred. If a Codex repository is listed separately, choose it in the history panel. Git is optional.
+
+The buttons show how many milestones and active days fall in the selected range. Jump to a date or to the latest activity in that range. When some session links are missing, only the linked subset is listed and the total stays unknown. A restored Claude folder hint alone cannot establish project activity.
+
+### Project activity in Timeline
+
+On VS Code 1.145 or later with the stable Timeline API, run **Toggle Project AI Activity in Timeline** in the Command Palette. Activity starts hidden, applies only to this window and turns off on reload.
+
+Right-click a local workspace root in Explorer and choose **Open Timeline**, or choose **Pin Workspace Timeline** from the Timeline menu. Select a day to list that checkout’s sessions. Press **Enter** on a session to view its local usage summary for that day. Choose **Back to sessions** to return to the list. Conversations stay closed. A day appears only with an indexed session and a recorded activity time. Root numbers distinguish folders with the same name. See [coverage and privacy](LOCAL-DATA.md).
+
+### Annual Review
+
+Run **Annual Review** from the Command Palette. With sharing enabled, the
+same button appears in **Share & compare** for multiple tools or under
+**Overview → All Time** for one tool.
+
+Choose a year and browse or skip stories about your activity, cache efficiency,
+multi-tool balance, and model families. The current year runs through today in
+your configured time zone. Open a month to see active dates and how many tools
+were recorded each day. Each day counts once across tools. Daily records cannot
+show concurrency.
+
+Switch between **3 visual themes** (*Obsidian Telemetry*, *Editorial Paper*, *Aurora Bento*)
+and **4 layouts** — **Full Profile** (default; can include usage metrics, allowlisted model labels, peak dates, and labelled API-equivalent estimates), **Engineering** (hides monetary spend),
+**GitHub Banner** (16:9 with a 52-week mini heatmap), and strict **Anonymous** mode (counts only, with optional tied peak month names) —
+then save or copy a local 2× PNG, save an SVG, or copy layout-matched README Markdown. Every card is
+generated locally and never uploaded. [What the card contains](LOCAL-DATA.md#annual-review)
+
+*Real local 2026 Annual Review renders across all three showcase styles (generated locally from the maintainer's own indexed logs; API-equivalent figures are estimates, not billed charges):*
+
+![2026 Annual Review — Full Profile (Obsidian Telemetry)](images/v2.6.2/annual-review-portrait-en.png)
+
+![2026 Annual Review — Engineering Profile, no spend (Editorial Paper)](images/v2.6.2/annual-review-engineering-en.png)
+
+![2026 Annual Review — GitHub Profile Banner with 52-week heatmap (Aurora Bento)](images/v2.6.2/annual-review-github-en.png)
+
+### Release Recap and Credits
+
+In a trusted local workspace, run **Release Recap and Credits** from the Command Palette.
+Choose a repository root and two Git tags. The recap shows new commits and days with
+commits separately from days with recorded AI use on the project. AI activity counts only
+calendar days fully covered by the selected time interval. These records cannot establish authorship.
+
+Read the credits at your own pace or play and pause them. Review the
+[anonymous preview](LOCAL-DATA.md#release-recap-and-credits) before copying Markdown
+for a GitHub Release or saving a static SVG card. Nothing is uploaded.
+
 ## What's new in 2.5
+
+<details>
+<summary>2.5 · local achievements, quota pace, and compressed history</summary>
 
 - **Local achievements** — browse earned badges, progress and next goals. Enabled by default;
   turn off Local achievements in Settings (`enableAchievements`). Dates reflect retained
@@ -206,6 +282,15 @@ real account or an installed-VSIX capture.*
 
 See the [changelog](CHANGELOG.md) and [local data and privacy](LOCAL-DATA.md)
 for date coverage, export, storage and quota limits.
+
+</details>
+
+## Antigravity (Beta)
+
+- **Read-only local transcript indexing** — optionally discovers `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` and `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl` (or custom `antigravity.dataDirectory`), incrementally tracking byte offsets and file signatures in extension storage without touching Antigravity's SQLite state or sidecar files.
+- **Opt-in official `agy` quota** — off by default (`antigravity.quota.enabled`). When enabled, invokes local `agy -p /usage --output-format json` read-only with cooldown caching to render model pool quotas and Weekly Equivalent Value (excluding 100%-saturated / AI Credits overage buckets).
+- **Built-in & custom model pricing** — includes Google Standard rates for Gemini Helium (`gemini-helium`, including `low`/`medium`/`high`/`xhigh` variants) alongside existing Gemini models and the December 2026 Google achievement reference (retaining earlier awards); configure optional `customModelPricing` JSON in settings or Dashboard Settings to price additional models, while unpriced models remain labeled Unpriced (`—`).
+- **Three-provider Share & Compare** — switch between `Claude`, `Codex`, `Antigravity (Beta)` and `Compare` tabs, export 3-provider heatmaps (`claude`, `codex`, `antigravity`, `both`, `all`), and clear derived Antigravity caches independently. See [local data and privacy](LOCAL-DATA.md).
 
 ## What's new in 2.4
 
@@ -295,7 +380,7 @@ drill-down. See [CHANGELOG.md](CHANGELOG.md) for patch-by-patch details.
   month/day/hour drill-downs, state-preserving refresh, accessible charts, and
   lower watcher/title-index overhead. Patch-level
   details stay in the changelog and GitHub Releases.
-- **Codex Beta, enabled by default** — usage records are discovered only from
+- **Codex, enabled by default** — usage records are discovered only from
   `sessions/**/*.jsonl` and `archived_sessions/**/*.jsonl`; credential,
   database, and unknown files stay excluded. Separately, the extension streams
   exactly `$CODEX_HOME/session_index.jsonl` to map `id` to `thread_name` for
@@ -429,7 +514,7 @@ drill-down. See [CHANGELOG.md](CHANGELOG.md) for patch-by-patch details.
 - **Token heatmap** (opt-in, `showHeatmap`) — a GitHub-style yearly token heatmap
   on the All tab, plus **Export / Publish to your GitHub profile** as a
   self-contained SVG with a one-click Markdown embed.
-- **Experimental insights** (opt-in, `showInsights`, Content tab) — labelled
+- **Experimental insights** (opt-in, `showInsights`, Insights) — labelled
   estimates from your local logs: a **cache-churn bill** ($ spent re-writing
   cache after model switches / idle gaps), **cache warmth by model**, **big
   one-shot turns**, **your active hours**, and **skill ROI** (output tokens
@@ -472,7 +557,7 @@ drill-down. See [CHANGELOG.md](CHANGELOG.md) for patch-by-patch details.
   `5h:50%:2.3h | wk:30%:3.2d`), both in ⚙ Settings.
 - **Wider dashboard** — detail page widened to 1600 px, still fluid
   on narrow screens.
-- **Workflows tab** — every multi-agent run in one place: dynamic-workflow
+- **Workflows under Workspaces** — every multi-agent run in one place: dynamic-workflow
   runs (ultracode) *and* ad-hoc sub-agent batches, with per-run cost, agent
   count, models used, **cache hit rate** (the "is my provider workflow-ready"
   diagnostic) and a per-agent drill-down labelled by each agent's task.
@@ -480,7 +565,7 @@ drill-down. See [CHANGELOG.md](CHANGELOG.md) for patch-by-patch details.
   view, but multi-provider and with five scopes (Day / Week / Month /
   session / project): >150k-context share, 8h+-session share,
   subagent-heavy share, workflow share, plus Skills / Subagents / Plugins /
-  Models breakdowns. Compact card on the Today tab.
+  Models breakdowns. Compact card in Overview with Today selected.
 - **Thinking share** per session (Sessions column + Today card) with an
   `/effort` hint when it runs high.
 - **Workflow quota guard** — a dismissible banner before you start a run
@@ -524,7 +609,6 @@ drill-down. See [CHANGELOG.md](CHANGELOG.md) for patch-by-patch details.
 <details>
 <summary>Official Claude quota, new tabs, pricing, and live status bar</summary>
 
-
 - **Real 5-hour and weekly quota** in the status bar — reads the OAuth session
   from the same Claude profile as the window: explicit `dataDirectory`, then
   the first valid `CLAUDE_CONFIG_DIR`, then `~/.claude`. The macOS Keychain is
@@ -566,7 +650,24 @@ then:
 
 ---
 
+### Dashboard navigation
+
+Choose a provider in the top bar, then select **Today**, **7d**, **30d**,
+**All Time**, or enter **Custom** start and end dates. Date ranges are inclusive
+in the configured time zone and apply to Overview, Sessions, Workspaces,
+Insights, and Compare. Workspaces groups projects with Claude's branches
+and workflows. Open **⚙ Settings** from the top bar.
+
+Compare shows the available providers side by side. Estimated costs use each
+provider's usage and API pricing. Subscription allowances stay in separate
+sections, and the Sharing Workspace keeps its own presentation and export
+controls.
+
 ## Configuration
+
+Use **Export settings** and **Import settings** in the dashboard Settings tab to move portable preferences as a JSON file. Credentials, local paths, free text, and usage data stay on the original installation.
+
+Select `tr` for Turkish or keep `auto` to follow VS Code. The Common timezone list includes **(UTC+03:00) İstanbul** (`Europe/Istanbul`).
 
 **Most settings live in the dashboard now.** Open the dashboard (run
 **Show Usage Details**, or click the ⚙ in its header) and use the **⚙ Settings**
@@ -581,7 +682,7 @@ for **`Claude Code Usage`**:
 
 | Setting | Default | What it does |
 |---|---|---|
-| `language` | `"auto"` | UI language: `auto` / `en` / `de-DE` / `zh-TW` / `zh-CN` / `ja` / `ko` / `pt-BR` / `id`. |
+| `language` | `"auto"` | UI language: `auto` / `en` / `de-DE` / `zh-TW` / `zh-CN` / `ja` / `ko` / `pt-BR` / `id` / `tr` / `fr`. |
 | `dataDirectory` | `""` | Custom Claude data dir; empty = auto-detect. |
 | `codex.dataDirectory` | `""` | Custom Codex home; empty = `CODEX_HOME` or `~/.codex`. |
 
@@ -589,6 +690,16 @@ Everything else — refresh interval, status-bar items, number/date formatting,
 project grouping, content analysis, and all the AI advice / Optimizer options —
 is in the dashboard's ⚙ Settings tab. Upgrading keeps your existing values: a
 one-time migration copies them out of `settings.json` on first launch.
+
+Under **Status bar**, enable `statusBarHoverQuickActions` for refresh,
+provider switching, quota refresh, and dashboard settings links. Enable
+`statusBarHoverMultiProvider` for today's estimated costs, uncached input plus
+output tokens, and available quota across enabled providers.
+
+Under **General**, enable `enableSidebarCompanion` to add the Usage Companion
+to the Activity Bar. It shows the selected provider's quota, today's usage,
+and recent session data where available. You can move the view to the Secondary
+Side Bar. All three settings default to off.
 
 For a custom quota status-bar layout, choose **Custom** in ⚙ Settings. The
 template accepts `{5h.pct}`, `{wk.pct}` (or `{7d.pct}`), and
@@ -771,8 +882,8 @@ only date/hour buckets migrate, without restarting primary history.
 Created by [@jack21](https://github.com/jack21) and maintained by
 [@Carl723000](https://github.com/Carl723000), with community PRs, issue reports,
 reviews, and translations. Thank you to everyone who helped shape the project.
-The contributor credits below are reconciled for v2.5.0; a linked PR
-is not a claim that every proposed line shipped. See
+The credits for v2.6.0 and earlier versions distinguish merged contributions,
+issue reports, and proposals that closed without a merge. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for the release-credit convention.
 
 <details open>
@@ -792,12 +903,13 @@ is not a claim that every proposed line shipped. See
 - [@PhisicsLollo0](https://github.com/PhisicsLollo0) — [monthly cost in the status bar](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/pull/41).
 - [@projectronic](https://github.com/projectronic) — reset countdown; Indonesian UI and timezones ([PRs](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/pulls?q=is%3Apr+is%3Amerged+author%3Aprojectronic)).
 - [@ptweezy](https://github.com/ptweezy) — [unreadable-log resilience](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/pull/79).
+- [@ramazansancar](https://github.com/ramazansancar) — Turkish localization, historical model pricing, and dashboard settings backup ([#153](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/pull/153)).
 - [@rsyuzyov](https://github.com/rsyuzyov) — incremental indexing and date-formatting performance ([PRs](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/pulls?q=is%3Apr+is%3Amerged+author%3Arsyuzyov)).
 - [@ScherbakovAl](https://github.com/ScherbakovAl) — [status-bar cost toggle and context fill](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/pull/31).
 - [@UfukTanriverdi8](https://github.com/UfukTanriverdi8) — [Sonnet 5 context window](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/pull/50).
 - [@wheelbarrel00](https://github.com/wheelbarrel00) — [model-scoped weekly quota](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/pull/38).
 - [@YuboZhang](https://github.com/YuboZhang) — [model pricing](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/pull/46); [daily date labels](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/pull/71).
-- [@zeyutang](https://github.com/zeyutang) — timezone/cache pricing; weekly quotas and credits tooltip ([PRs](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/pulls?q=is%3Apr+is%3Amerged+author%3Azeyutang)).
+- [@zeyutang](https://github.com/zeyutang) — timezone/cache pricing, weekly quotas, the credits tooltip, and [Claude quota sharing across VS Code windows](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/pull/147) ([PRs](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/pulls?q=is%3Apr+is%3Amerged+author%3Azeyutang)).
 
 </details>
 
@@ -811,8 +923,12 @@ is not a claim that every proposed line shipped. See
 - [@danielboxer](https://github.com/danielboxer) [#26](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/26) · [@lyrzxz](https://github.com/lyrzxz) [#27](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/27) · [@BarisKuzu](https://github.com/BarisKuzu) [#45](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/45), [#87](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/87)
 - [@ekimminau](https://github.com/ekimminau) [#51](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/51) · [@dbookstaber](https://github.com/dbookstaber) [#54](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/54) · [@eduardogomezgvp](https://github.com/eduardogomezgvp) [#55](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/55) · [@chuccv](https://github.com/chuccv) [#70](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/70)
 - [@nsevene](https://github.com/nsevene) [#80](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/80) · [@arhneu](https://github.com/arhneu) [#82](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/82) · [@jcastillooo](https://github.com/jcastillooo) [#84](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/84)
-- [@HoangJN](https://github.com/HoangJN) [#89](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/89) · [@Bozodragon](https://github.com/Bozodragon) [#91](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/91) · [@aaroncvan](https://github.com/aaroncvan) [#94](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/94) · [@mkgaskin-ops](https://github.com/mkgaskin-ops) [#99](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/99), [#126](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/126)
-- PR authors also reported issues: [@nickearnshaw](https://github.com/nickearnshaw) [#25](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/25), [#33](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/33) · [@oxsean](https://github.com/oxsean) [#40](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/40) · [@projectronic](https://github.com/projectronic) [#74](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/74). The maintainer's own issues are in the [issue history](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues?q=is%3Aissue+author%3ACarl723000).
+- [@JNevermind](https://github.com/JNevermind) [#89](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/89) · [@Bozodragon](https://github.com/Bozodragon) [#91](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/91) · [@aaroncvan](https://github.com/aaroncvan) [#94](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/94) · [@mkgaskin-ops](https://github.com/mkgaskin-ops) [#99](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/99), [#126](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/126)
+- [@rsyuzyov](https://github.com/rsyuzyov) — [notes on processing records that leave the time window](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/130).
+- [@ZYQ-2020](https://github.com/ZYQ-2020) — [customizable Codex status bar](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/132).
+- [@alexandreew](https://github.com/alexandreew) — [Claude quota missing after an OAuth refresh failure](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/145).
+- [@HitLuca](https://github.com/HitLuca) — [excluding gateway models from cost estimates](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/151).
+- Other PR authors who reported issues include [@nickearnshaw](https://github.com/nickearnshaw) [#25](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/25), [#33](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/33) · [@oxsean](https://github.com/oxsean) [#40](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/40) · [@projectronic](https://github.com/projectronic) [#74](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues/74). The maintainer's own issues are in the [issue history](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/issues?q=is%3Aissue+author%3ACarl723000).
 
 </details>
 

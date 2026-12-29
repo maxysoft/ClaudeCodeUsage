@@ -29,9 +29,19 @@ acceptance. Production src/ and compiled runtime modules are not modified.
 Compile normally. Call prepareNativeDiagnostic({ repository, sourceHead })
 from prepare.cjs with the absolute repository and its verified local commit.
 Preparation creates a fresh ccu-native-v242-* temporary root, copies regular
-compiled .js files and the actual assets/ directory, excludes out/test and source maps, and seeds
+compiled .js files, the dashboard and Companion CSS and the actual assets/ directory,
+excludes out/test and source maps, and seeds
 six bounded anonymous synthetic JSONL files. It never launches an app, reads
 normal provider homes, fetches dependencies or installs into daily Code.
+
+诊断包保留 `ccu-native-v242-*` 临时目录前缀，要求 Dashboard 和 Companion 的 JS 与 CSS 均存在且非空。
+六份合成日志仅供 Claude 和 Codex 使用。启动前须验证 Antigravity 的实际配置指向本次新建的空目录，
+再关闭其扫描、文件监听和额度查询，随后加载扩展。
+
+Staging requires nonempty Dashboard and Companion JS and CSS. Only Claude and
+Codex receive the six synthetic logs. Before loading the extension, the guard
+verifies that the configured Antigravity path points to the fresh empty directory
+and disables Antigravity scans, file watching and quota queries.
 
 The returned launchArguments explicitly isolate user, extensions, shared and
 agent stores. The installed Code must support every option; check its local
@@ -51,6 +61,17 @@ It captures that host's own instance at the existing command-setup boundary,
 restores the method immediately, and gives the test runner access to that
 instance. This wrapper is not shipped as a release candidate.
 
+项目成长史检查会执行真实 VS Code 命令，等待当前 Webview 就绪，核对合成工作区的 Claude 与 Codex 在同一天共六个会话，关闭面板后检查选择和临时索引已释放。此处关闭了 Antigravity，三供应商交互和像素另由浏览器合成测试覆盖。
+
+The project history smoke executes the VS Code command, waits for the current Webview, checks one shared day and six Claude/Codex sessions in the synthetic workspace, then verifies selection and cache disposal. Antigravity stays disabled here. Browser fixtures exercise the three-provider UI separately.
+
+启动后台窗口时，焦点切换可能取消正在进行的 Codex 读取。预热测量前，原生焦点和扩展记录的焦点须连续一致且稳定一秒，五秒超时。测量开始后仍要求每端至少二十次回执，缺失回执不会重试。
+
+Before sampling warm I/O, the native and extension focus states must agree and
+remain stable for one second within a five-second deadline. A blur during
+startup can cancel a Codex read. Once measurement starts, missing observations
+are never retried.
+
 runner.cjs uses the real native VS Code API, not a mocked webview. It exercises
 the small synthetic cold scan, twenty explicit warm refreshes, twenty actual
 WebviewPanel open/dispose cycles, achievement OFF/ON, twenty content-analysis
@@ -62,13 +83,22 @@ directly seeded synthetic single preview tests retirement, not earned-badge
 selection, share consent, the preview UI or an export. Separate pure helper
 tests use synthetic async events and the actual AchievementSharePreview class;
 they are not native evidence.
-A missing client-ready observation is not pixel acceptance. Process RSS includes
+The first dashboard must acknowledge its current document within 15 seconds.
+The remaining cycles cover disposal. A client-ready acknowledgement alone
+cannot verify pixel rendering. Process RSS includes
 worker threads; samples are not instantaneous peaks or a post-GC leak verdict.
 Warm I/O uses a fixed-size numeric-only probe of existing production diagnostic
 formats: unknown is not treated as zero, at least twenty observations per provider
 are required, and no raw channel text is retained. The content-analysis setting
 path legitimately replaces providers; its I/O is separate from unchanged warm
 refreshes and is not asserted to be a presentation-only zero-I/O operation.
+
+For each achievement and analysis toggle, the diagnostic checks the immediate
+readback and calls the normal settings handler once. After refresh and retirement
+settle, it samples the memento, setting and effective configuration every 25 ms
+for up to five seconds. They must agree for 500 ms before the next operation.
+The report includes only timing and sample counts. Writes are never retried.
+The analysis setting is checked again after each manual refresh.
 
 Before claiming non-disruption, inspect the normal instance's relevant storage
 metadata/settings and installed-runtime hashes before/after. A separate window,

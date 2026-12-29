@@ -105,8 +105,9 @@ function draft(value: unknown, bookPolicy: 'current' | 'history' = 'current'): A
     isAchievementMoneyId((value as {id:string}).id);
   const row = object(value, ['id', 'origin', 'recordedDay', 'timeZone', ...(monetary ? ['referencePricebook'] : [])]);
   if (monetary) {
-    const provider=String(row.id).startsWith('codex-') ? 'codex' : 'claude';
+    const provider=String(row.id).startsWith('codex-') ? 'codex' : String(row.id).startsWith('antigravity-') ? 'antigravity' : 'claude';
     const current=provider==='codex' ? [getAchievementMoneyPricebook('openai').version] :
+      provider==='antigravity' ? [getAchievementMoneyPricebook('google').version] :
       [getAchievementMoneyPricebook('anthropic').version,getAchievementMoneyPricebook('aws-bedrock-in-region').version];
     if (!current.includes(row.referencePricebook as string) &&
       !(bookPolicy==='history' && isPublishedAchievementReferencePricebook(provider,row.referencePricebook))) return invalid();
@@ -286,14 +287,33 @@ async function save(file: string, store: AchievementRecordStore, guard: WriteGua
     await unlink(temporary).catch(error => { if (!errno(error, 'ENOENT')) throw error; });
   }
 }
+async function achievementFileIdentity(file: string): Promise<string | null> {
+  try {
+    const info = await lstat(file, { bigint: true });
+    if (info.isSymbolicLink() || !info.isFile()) return null;
+    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+  } catch (error) {
+    return errno(error, 'ENOENT') ? 'missing' : null;
+  }
+}
 /** Per-operation filesystem lease, not an in-memory queue: hosts merge the latest bytes. */
 export class AchievementRecordRepository {
   private readonly v2: boolean;
   private readonly legacyFile: string;
   private adopted = false;
+  private cached: { fileId: string; legacyId: string; store: AchievementRecordStore } | undefined;
   constructor(readonly file: string) {
     this.v2 = path.basename(file) === ACHIEVEMENT_V2_RECORD_FILE;
     this.legacyFile = path.join(path.dirname(file), ACHIEVEMENT_LEGACY_RECORD_FILE);
+  }
+  private async updateCache(store: AchievementRecordStore): Promise<void> {
+    const [fileId, legacyId] = await Promise.all([
+      achievementFileIdentity(this.file),
+      this.v2 ? achievementFileIdentity(this.legacyFile) : Promise.resolve('unused'),
+    ]);
+    this.cached = fileId && fileId !== 'missing' && legacyId !== null
+      ? { fileId, legacyId, store: structuredClone(store) }
+      : undefined;
   }
   private async transaction<T>(guard: WriteGuard, run: () => Promise<T>): Promise<T> {
     check(guard);
@@ -341,11 +361,24 @@ export class AchievementRecordRepository {
   }
   async initialize(legacy: readonly AchievementId[], guard: WriteGuard = () => true,
     legacyAuxiliary: AchievementAuxiliaryProof = emptyAuxiliary()): Promise<AchievementRecordStore> {
+    check(guard);
+    if (this.adopted && legacy.length === 0 && this.cached) {
+      const [fileId, legacyId] = await Promise.all([
+        achievementFileIdentity(this.file),
+        this.v2 ? achievementFileIdentity(this.legacyFile) : Promise.resolve('unused'),
+      ]);
+      check(guard);
+      if (fileId === this.cached.fileId && legacyId === this.cached.legacyId) {
+        return structuredClone(this.cached.store);
+      }
+    }
     return this.transaction(guard, async () => {
+      this.cached = undefined;
       const saved = await this.owned();
       if (saved) {
         const synchronized = await this.synchronizeLegacy(saved,guard,!this.adopted);
         this.adopted = true;
+        await this.updateCache(synchronized);
         return synchronized;
       }
       const prior = this.v2 ? await this.legacy() : undefined;
@@ -353,6 +386,7 @@ export class AchievementRecordRepository {
         const migrated = migrateV1(prior);
         await save(this.file,migrated,guard);
         this.adopted = true;
+        await this.updateCache(migrated);
         return migrated;
       }
       const store = this.v2 ? v2Empty() : empty();
@@ -367,11 +401,14 @@ export class AchievementRecordRepository {
         if (this.v2 && achievementRuleVersion(id) === 2) store.legacyRecords!.push(row);
         else store.records.push(row);
       }
-      await save(this.file, store, guard); this.adopted = true; return store;
+      await save(this.file, store, guard); this.adopted = true;
+      await this.updateCache(store);
+      return store;
     });
   }
   private async mutate<T>(generation: number, guard: WriteGuard, run: (store: AchievementRecordStore) => T): Promise<{ store: AchievementRecordStore; value: T }> {
     return this.transaction(guard, async () => {
+      this.cached = undefined;
       const loaded = await this.owned();
       const store = loaded ? await this.synchronizeLegacy(loaded,guard,false) : undefined;
       if (!store || store.generation !== generation) throw new Error('achievement-record:generation');
@@ -384,6 +421,7 @@ export class AchievementRecordRepository {
         store.pinRevision! += 1;
       }
       if (JSON.stringify(store) !== before) await save(this.file, store, guard);
+      await this.updateCache(store);
       return { store, value };
     });
   }
@@ -433,6 +471,7 @@ export class AchievementRecordRepository {
   /** An old activity migration must not recreate evidence after any clear. */
   async migrateLegacyActivity(run: () => Promise<void>): Promise<void> {
     await this.transaction(() => true, async () => {
+      this.cached = undefined;
       const store = await loadAchievementRecords(this.file);
       if (store) return;
       await run();
@@ -550,6 +589,7 @@ export class AchievementRecordRepository {
   }
   async clear(resetRelatedState?: () => Promise<void>): Promise<AchievementRecordStore> {
     return this.transaction(() => true, async () => {
+      this.cached = undefined;
       const current = await this.owned();
       if (current?.generation === Number.MAX_SAFE_INTEGER) return invalid();
       const legacy = this.v2 ? await this.legacy() : undefined;
@@ -569,6 +609,7 @@ export class AchievementRecordRepository {
         const info = await lstat(auxiliary);
         if (info.isFile() && !info.isSymbolicLink()) await unlink(auxiliary);
       }
+      await this.updateCache(store);
       return store;
     });
   }

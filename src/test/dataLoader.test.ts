@@ -687,7 +687,7 @@ test('compacting a record keeps the fields that drive billing and thinking total
       model: 'claude-opus-4-8',
       usage: {
         input_tokens: 1_000_000,
-        output_tokens: 0,
+        output_tokens: 2_000,
         speed: 'fast',
         inference_geo: 'us',
         output_tokens_details: { thinking_tokens: 1_234 },
@@ -699,11 +699,11 @@ test('compacting a record keeps the fields that drive billing and thinking total
   assert.equal(compact.message.usage.inference_geo, 'us');
   assert.equal(compact.message.usage.output_tokens_details?.thinking_tokens, 1_234);
 
-  // Fast mode ($10/MTok input for Opus 4.8) with the 1.1x US multiplier.
+  // Fast mode ($10/$50 per MTok for Opus 4.8) with the 1.1x US multiplier.
   const aggregate = ClaudeDataLoader.calculateUsageData([compact]);
   assert.ok(
-    Math.abs(aggregate.totalCost - 11) < 1e-9,
-    `expected ~11 (fast + us), got ${aggregate.totalCost}`
+    Math.abs(aggregate.totalCost - 11.11) < 1e-9,
+    `expected ~11.11 (fast + us), got ${aggregate.totalCost}`
   );
   assert.equal(aggregate.totalThinkingTokens, 1_234);
 });

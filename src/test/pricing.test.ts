@@ -11,21 +11,26 @@
 // one file is intentionally a single illustrative example; follow the same
 // pattern to cover aggregation, quota-window handling, and i18n next.
 
-import { EventEmitter } from 'node:events';
-import * as https from 'node:https';
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import * as https from 'node:https';
 
 import {
   calculateCostBreakdown,
   calculateCostFromPricing,
+  classifyClaudeLogModel,
   fetchLatestPricing,
   getExactModelPricing,
   getModelPricing,
   getModelRatesPerMillion,
+  getStrictModelPricing,
+  getPricingRevision,
+  setCustomModelPricing,
   setPricingBackend,
 } from '../pricing';
 import { calculateCostFromTokens } from './helpers/costTotal';
+import { priceAntigravityModelTokens } from '../providers/antigravity/antigravityUsage';
 
 test('calculateCostFromTokens prices a known model from its per-token rates', () => {
   // Opus current tier: $5 / $25 / $6.25 / $0.50 per million in/out/write/read.
@@ -98,7 +103,7 @@ test('getModelPricing falls back to the right family for an unknown snapshot', (
 test('Sonnet 5 keeps $2/$10 after the cancelled 2026-09-01 increase', () => {
   const usage = { input_tokens: 1_000_000, output_tokens: 1_000_000 };
   for (const day of ['2026-07-15', '2026-09-01', '2026-12-29']) {
-    const cost = calculateCostFromTokens(usage, 'claude-sonnet-5', Date.parse(`${day}T00:00:00Z`));
+    const cost = calculateCostFromTokens(usage, 'claude-sonnet-5', `${day}T00:00:00Z`);
     assert.ok(Math.abs(cost - 12) < 1e-9, `${day}: expected ~12, got ${cost}`);
   }
 });
@@ -332,10 +337,10 @@ test('an unknown model is reported once, not once per priced record', () => {
   ]);
 });
 
-const LAST_BEFORE_CUT_MS = Date.parse('2026-10-06T23:59:59Z');
-const CACHE_CUT_MS = Date.parse('2026-10-07T00:00:00Z');
-const cacheRead = (label: string, atMs?: number) =>
-  Math.round(getModelPricing(label, atMs)!.cache_read_input_token_cost! * 1e9) / 1e3;
+const LAST_BEFORE_CUT = '2026-10-06T23:59:59Z';
+const CACHE_CUT = '2026-10-07T00:00:00Z';
+const cacheRead = (label: string, usageTimestamp?: string) =>
+  Math.round(getModelPricing(label, usageTimestamp)!.cache_read_input_token_cost! * 1e9) / 1e3;
 
 test('Sonnet 5.5 cache reads follow the 2026-10-07 price cut for every label form', () => {
   const labels = [
@@ -351,48 +356,39 @@ test('Sonnet 5.5 cache reads follow the 2026-10-07 price cut for every label for
     'us.anthropic.claude-sonnet-5-5-v1:0',
   ];
   for (const label of labels) {
-    assert.equal(cacheRead(label, LAST_BEFORE_CUT_MS), 0.2, label);
-    assert.equal(cacheRead(label, CACHE_CUT_MS), 0.1, label);
+    assert.equal(cacheRead(label, LAST_BEFORE_CUT), 0.2, label);
+    assert.equal(cacheRead(label, CACHE_CUT), 0.1, label);
     assert.equal(cacheRead(label), 0.1, label);
   }
-  assert.equal(getExactModelPricing('claude-sonnet-5-5', LAST_BEFORE_CUT_MS)!.cache_read_input_token_cost, 0.2 / 1_000_000);
-  assert.equal(getExactModelPricing('claude-sonnet-5-5', CACHE_CUT_MS)!.cache_read_input_token_cost, 0.1 / 1_000_000);
+  assert.equal(getExactModelPricing('claude-sonnet-5-5', LAST_BEFORE_CUT)!.cache_read_input_token_cost, 0.2 / 1_000_000);
+  assert.equal(getExactModelPricing('claude-sonnet-5-5', CACHE_CUT)!.cache_read_input_token_cost, 0.1 / 1_000_000);
   for (const label of ['claude-sonnet-5', 'claude-sonnet-5-6']) {
-    assert.equal(cacheRead(label, LAST_BEFORE_CUT_MS), cacheRead(label, CACHE_CUT_MS), label);
+    assert.equal(cacheRead(label, LAST_BEFORE_CUT), cacheRead(label, CACHE_CUT), label);
   }
   setPricingBackend('aws-bedrock-in-region');
   try {
     for (const label of labels) {
-      assert.equal(cacheRead(label, LAST_BEFORE_CUT_MS), 0.22, label);
-      assert.equal(cacheRead(label, CACHE_CUT_MS), 0.11, label);
+      assert.equal(cacheRead(label, LAST_BEFORE_CUT), 0.22, label);
+      assert.equal(cacheRead(label, CACHE_CUT), 0.11, label);
     }
   } finally {
     setPricingBackend('anthropic');
   }
 });
 
-// Keep last: LiteLLM overrides are module state for the rest of this file.
-test('a LiteLLM override cannot reprice Sonnet 5.5 usage from before the cache cut', async (context) => {
-  class Response extends EventEmitter { statusCode = 200; headers = {}; setEncoding() {} resume() {} destroy() {} }
-  class Request extends EventEmitter { destroy() {} }
-  const response = new Response();
-  context.mock.method(https, 'get', (_url: unknown, _options: unknown, callback: (r: Response) => void) => {
-    queueMicrotask(() => callback(response));
-    return new Request();
+test('a LiteLLM override cannot reprice Sonnet 5.5 usage from before the cache cut', async (t) => {
+  t.after(async () => {
+    await loadMockRuntimePricing(t, { 'synthetic-pricing-reset': { input_cost_per_token: 0 } });
   });
-  const fetched = fetchLatestPricing();
-  await Promise.resolve();
-  response.emit('data', JSON.stringify({
+  await loadMockRuntimePricing(t, {
     'claude-sonnet-5-5': { input_cost_per_token: 7 / 1_000_000, cache_read_input_token_cost: 6 / 1_000_000 },
     'claude-opus-5': { input_cost_per_token: 9 / 1_000_000 },
     'claude-haiku-5-5': { input_cost_per_token: 1 / 1_000_000 },
     'openrouter/anthropic/claude-haiku-5-5': { input_cost_per_token: 1 / 1_000_000 },
-  }));
-  response.emit('end');
-  await fetched;
+  });
 
-  assert.equal(cacheRead('claude-sonnet-5-5', LAST_BEFORE_CUT_MS), 0.2);
-  assert.equal(cacheRead('claude-sonnet-5-5', CACHE_CUT_MS), 6, 'overrides apply after the cut');
+  assert.equal(cacheRead('claude-sonnet-5-5', LAST_BEFORE_CUT), 0.2);
+  assert.equal(cacheRead('claude-sonnet-5-5', CACHE_CUT), 6, 'overrides apply after the cut');
   assert.equal(getModelPricing('claude-opus-5')!.input_cost_per_token, 9 / 1_000_000, 'other overrides still apply');
   for (const model of ['claude-haiku-5-5', 'openrouter/anthropic/claude-haiku-5-5']) {
     for (const [prompt, expected] of [[100_000, 0.1], [200_000, 1]]) {
@@ -400,4 +396,353 @@ test('a LiteLLM override cannot reprice Sonnet 5.5 usage from before the cache c
       assert.ok(Math.abs(cost - expected) < 1e-9, `${model} ${prompt}: expected ${expected}, got ${cost}`);
     }
   }
+});
+
+test('Nov 2026 models (GPT-6.2, GPT-6.1 Terra, GPT-5.4 mini/nano, Fable 5.2, Haiku 5.5, Gemini 3.6 Flash) resolve exact rates', () => {
+  for (const [model, input, output, cached, write] of [
+    ['gpt-6.2-astra', 8, 40, 0.4, 10],
+    ['openai/gpt-6.2-astra', 8, 40, 0.4, 10],
+    ['gpt-6.2-sol', 2, 10, 0.1, 2.5],
+    ['gpt-6.1-terra', 1, 5, 0.05, 1.25],
+    ['gpt-5.4-mini', 0.75, 4.5, 0.075, 0.75],
+    ['gpt-5.4-nano', 0.2, 1.25, 0.02, 0.2],
+    ['gemini-3.6-flash', 0.75, 3.75, 0.075, 0.75],
+  ] as const) {
+    const p = getModelPricing(model, '2026-11-30T00:00:00Z');
+    assert.ok(p, `expected pricing for ${model}`);
+    assert.equal(p!.input_cost_per_token, input / 1_000_000, model);
+    assert.equal(p!.output_cost_per_token, output / 1_000_000, model);
+    assert.equal(p!.cache_read_input_token_cost, cached / 1_000_000, model);
+    assert.equal(p!.cache_creation_input_token_cost, write / 1_000_000, model);
+  }
+  const fable52 = getModelPricing('claude-fable-5-2');
+  assert.equal(fable52?.input_cost_per_token, 8 / 1_000_000);
+  assert.equal(fable52?.output_cost_per_token, 40 / 1_000_000);
+  assert.equal(fable52?.cache_read_input_token_cost, 0.2 / 1_000_000);
+  const haiku55 = getModelPricing('claude-haiku-5-5');
+  assert.equal(haiku55?.input_cost_per_token, 0.1 / 1_000_000);
+  assert.equal(haiku55?.output_cost_per_token, 0.5 / 1_000_000);
+
+  setPricingBackend('aws-bedrock-in-region');
+  try {
+    const brFable = getModelPricing('us.anthropic.claude-fable-5-2-v1:0');
+    assert.equal(brFable?.input_cost_per_token, 8.8 / 1_000_000);
+    const brHaiku = getModelPricing('claude-haiku-5-5');
+    assert.equal(brHaiku?.input_cost_per_token, 0.11 / 1_000_000);
+  } finally {
+    setPricingBackend('anthropic');
+  }
+});
+
+test('external proxy/gateway models suppress noisy unknown-model warnings and classify cleanly', () => {
+  const warnings: unknown[][] = [];
+  const originalWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args); };
+  try {
+    const glm = getModelPricing('glm-5.3-flash');
+    const ds = getModelPricing('deepseek-flash');
+    assert.ok(glm && ds);
+    assert.equal(glm.input_cost_per_token, 0.15 / 1_000_000);
+    assert.equal(ds.input_cost_per_token, 0.30 / 1_000_000);
+    assert.equal(getModelPricing('glm-5.3-flash-unlisted')?.input_cost_per_token, 0.2 / 1_000_000);
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.deepEqual(warnings, []);
+
+  assert.equal(classifyClaudeLogModel('claude-opus-4-6'), 'anthropic');
+  assert.equal(classifyClaudeLogModel('deepseek-chat'), 'external-exact');
+  assert.equal(classifyClaudeLogModel('glm-5.3-flash'), 'external-exact');
+  assert.equal(classifyClaudeLogModel('glm-5.3-flash-unlisted'), 'external-estimated');
+  assert.equal(classifyClaudeLogModel('mystery-custom-1'), 'fallback');
+});
+
+test('exact estimates cover new GPT models and retired Codex models', () => {
+  const cases = [
+    ['gpt-6.3-astra', 8, 40, 0.4],
+    ['gpt-6.2-astra', 8, 40, 0.4],
+    ['gpt-6.2-sol', 2, 10, 0.1],
+    ['gpt-6.1-terra', 1, 5, 0.05],
+    ['gpt-5.4-mini', 0.75, 4.5, 0.075],
+    ['gpt-5.4-nano', 0.2, 1.25, 0.02],
+    ['gpt-5.3-codex', 1.75, 14, 0.175],
+    ['gpt-5.2-codex', 1.75, 14, 0.175],
+    ['gpt-5.2', 1.75, 14, 0.175],
+    ['gpt-5.1-codex', 1.25, 10, 0.125],
+    ['gpt-5.1-codex-max', 1.25, 10, 0.125],
+    ['gpt-5.1-codex-mini', 0.25, 2, 0.025],
+    ['gpt-5.1', 1.25, 10, 0.125],
+    ['gpt-5-codex', 1.25, 10, 0.125],
+    ['codex-mini-latest', 1.5, 6, 0.375],
+  ] as const;
+  for (const [model, input, output, cached] of cases) {
+    for (const id of [model, `openai/${model}`]) {
+      const rate = getExactModelPricing(id);
+      assert.ok(rate, id);
+      assert.equal(classifyClaudeLogModel(id), 'external-exact', id);
+      assert.equal(rate.input_cost_per_token, input / 1_000_000, id);
+      assert.equal(rate.output_cost_per_token, output / 1_000_000, id);
+      assert.equal(rate.cache_read_input_token_cost, cached / 1_000_000, id);
+    }
+  }
+  assert.equal(getExactModelPricing('gpt-6.2-sol-unverified'), null);
+});
+
+test('GPT-6.3 Astra uses Standard short-context rates and respects proxy rules separately', () => {
+  const model = 'gpt-6.3-astra';
+  const qualified = `openai/${model}`;
+  const standard = {
+    input_cost_per_token: 8 / 1_000_000,
+    output_cost_per_token: 40 / 1_000_000,
+    cache_read_input_token_cost: 0.4 / 1_000_000,
+    cache_creation_input_token_cost: 10 / 1_000_000,
+  };
+  for (const id of [model, qualified]) {
+    assert.deepEqual(getModelPricing(id), standard);
+    assert.deepEqual(getStrictModelPricing(id), { pricing: standard, source: 'builtin' });
+  }
+  try {
+    setCustomModelPricing('{"openai/*":"ignore","gpt-6.3-astra":{"input":3,"output":9}}');
+    assert.equal(getModelPricing(model)?.input_cost_per_token, 3 / 1_000_000);
+    assert.equal(getModelPricing(qualified)?.input_cost_per_token, 0);
+    assert.deepEqual(getExactModelPricing(model), standard);
+    assert.deepEqual(getExactModelPricing(qualified), standard);
+  } finally {
+    setCustomModelPricing('');
+  }
+});
+
+test('exact estimates reject inherited, wrong-provider and malformed model labels', () => {
+  for (const id of [
+    '__proto__', 'constructor', 'openai/toString', 'openai/claude-opus-5-5',
+    'openai/gemini-4-carbon', 'another-provider/gpt-6.2-sol',
+    'gpt-6.2-sol-unverified', 'openai/gpt-6.2-sol\n', '<unknown>',
+  ]) {
+    assert.equal(getExactModelPricing(id), null, JSON.stringify(id));
+  }
+});
+
+test('qualified OpenAI gateway rules take precedence over bare model aliases', () => {
+  const model = 'openai/gpt-5.4';
+  try {
+    setCustomModelPricing('{"openai/*":"ignore","gpt-5.4":{"input":7,"output":9}}');
+    assert.equal(getModelPricing(model)?.input_cost_per_token, 0);
+    assert.equal(getStrictModelPricing(model)?.pricing.input_cost_per_token, 0);
+    assert.equal(getModelPricing('gpt-5.4')?.input_cost_per_token, 7 / 1_000_000);
+    setCustomModelPricing('{"gpt-5.4":{"input":7,"output":9}}');
+    assert.equal(getModelPricing(model)?.input_cost_per_token, 7 / 1_000_000);
+    assert.equal(getStrictModelPricing(model)?.pricing.input_cost_per_token, 7 / 1_000_000);
+  } finally {
+    setCustomModelPricing('');
+  }
+});
+
+test('a current rate transition invalidates pricing caches once and keeps dated costs stable', (t) => {
+  const model = 'gemini-3.8-flash';
+  const recorded = '2026-12-31T23:59:59Z';
+  let now = Date.parse(recorded);
+  t.mock.method(Date, 'now', () => now);
+  const before = getPricingRevision();
+  assert.equal(getStrictModelPricing(model)?.pricing.input_cost_per_token, 0.75 / 1_000_000);
+  now += 1000;
+  assert.equal(getStrictModelPricing(model)?.pricing.input_cost_per_token, 1.5 / 1_000_000);
+  const after = getPricingRevision();
+  assert.ok(after > before);
+  assert.equal(getModelPricing(model, recorded)?.input_cost_per_token, 0.75 / 1_000_000);
+  assert.equal(getPricingRevision(), after);
+});
+
+async function loadMockRuntimePricing(
+  t: { mock: { method: Function } },
+  catalog: Record<string, Record<string, number>>,
+): Promise<void> {
+  const body = JSON.stringify(catalog);
+  const mock = t.mock.method(https, 'get', (_url: unknown, _opts: unknown, cb: (res: unknown) => void) => {
+    const req = Object.assign(new EventEmitter(), { destroy() {} });
+    const res = Object.assign(new EventEmitter(), {
+      statusCode: 200,
+      headers: {},
+      setEncoding() {},
+      destroy() {},
+    });
+    queueMicrotask(() => {
+      cb(res);
+      res.emit('data', body);
+      res.emit('end');
+    });
+    return req;
+  });
+  try {
+    await fetchLatestPricing();
+  } finally {
+    mock.mock.restore();
+  }
+}
+
+test('Gemini Helium uses official Standard rates and strict AG pricing supports google/ native aliases', () => {
+  const expected = {
+    input_cost_per_token: 1.5 / 1_000_000,
+    output_cost_per_token: 7.5 / 1_000_000,
+    cache_creation_input_token_cost: 1.5 / 1_000_000,
+    cache_read_input_token_cost: 0.075 / 1_000_000,
+  };
+  for (const id of ['gemini-helium', 'google/gemini-helium']) {
+    assert.deepEqual(getModelPricing(id), expected, id);
+    assert.deepEqual(getExactModelPricing(id), expected, id);
+    assert.deepEqual(getStrictModelPricing(id), { pricing: expected, source: 'builtin' }, id);
+    assert.equal(classifyClaudeLogModel(id), 'external-exact', id);
+  }
+  for (const nativeGemini of [
+    'gemini-4-carbon',
+    'gemini-4-argon',
+    'gemini-4-neon',
+    'gemini-4-hydrogen',
+    'gemini-3.8-flash',
+    'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.1-flash-lite',
+    'gemini-3.1-pro-preview',
+    'gemini-3.1-pro',
+    'gemini-2.5-pro',
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-2.0-flash',
+  ]) {
+    const bare = getStrictModelPricing(nativeGemini);
+    const prefixed = getStrictModelPricing(`google/${nativeGemini}`);
+    assert.ok(bare, nativeGemini);
+    assert.equal(bare!.source, 'builtin', nativeGemini);
+    assert.deepEqual(prefixed, bare, `google/${nativeGemini}`);
+    assert.deepEqual(getExactModelPricing(`google/${nativeGemini}`), getExactModelPricing(nativeGemini), nativeGemini);
+  }
+  for (const unknown of [
+    'gemini-helium-preview',
+    'google/gemini-helium-preview',
+    'gemini-helium-custom',
+    'google/gemini-unknown',
+    'google/claude-opus-5-5',
+    'google/gpt-6-sol',
+    'google/toString',
+    'google/__proto__',
+    'google/google/gemini-helium',
+    'proxy/gemini-helium',
+    'google/gemini-helium\nfoo',
+  ]) {
+    assert.equal(getStrictModelPricing(unknown), null, JSON.stringify(unknown));
+    assert.equal(getExactModelPricing(unknown), null, JSON.stringify(unknown));
+  }
+  assert.equal(getExactModelPricing('google/gemini-helium\n'), null);
+});
+
+test('Antigravity usage pricing handles real Helium/Gemini suffixes, unknowns, and custom > runtime > builtin precedence', async (t) => {
+  const tokens = { inputTotal: 2_000_000, cachedInput: 1_000_000, outputTotal: 1_000_000 };
+  t.after(async () => {
+    setCustomModelPricing('');
+    await loadMockRuntimePricing(t, { 'synthetic-pricing-reset': { input_cost_per_token: 0 } });
+  });
+
+  // Builtin pricing across all real Antigravity suffix forms and google/ prefix.
+  for (const label of [
+    'gemini-helium',
+    'gemini-helium-low',
+    'gemini-helium-medium',
+    'gemini-helium-high',
+    'gemini-helium-xhigh',
+    'gemini-helium-tiered',
+    'gemini-helium-tiered-high',
+    'google/gemini-helium',
+    'google/gemini-helium-tiered-xhigh',
+  ]) {
+    const priced = priceAntigravityModelTokens(label, tokens);
+    assert.equal(priced.priced, true, label);
+    assert.equal(priced.source, 'builtin', label);
+    // 1M fresh * $1.50 + 1M cached * $0.075 + 1M output * $7.50 = $9.075
+    assert.ok(Math.abs(priced.breakdown.equivalentUsd - 9.075) < 1e-9, `${label}: ${priced.breakdown.equivalentUsd}`);
+    assert.equal(priced.breakdown.pricedTokens, 3_000_000, label);
+  }
+
+  // Existing native Gemini model with google/ prefix and effort suffix.
+  const neonPrefixed = priceAntigravityModelTokens('google/gemini-4-neon-xhigh', tokens);
+  assert.equal(neonPrefixed.priced, true);
+  assert.equal(neonPrefixed.source, 'builtin');
+  // 1M * $3 + 1M * $0.15 + 1M * $15 = $18.15
+  assert.ok(Math.abs(neonPrefixed.breakdown.equivalentUsd - 18.15) < 1e-9);
+
+  // Unknown models stay unpriced with total tokens preserved.
+  for (const unknown of [
+    'gemini-helium-preview-high',
+    'google/gemini-helium-custom-xhigh',
+    'gemini-unknown-high',
+    'google/gpt-6-sol',
+  ]) {
+    const unpriced = priceAntigravityModelTokens(unknown, tokens);
+    assert.equal(unpriced.priced, false, unknown);
+    assert.equal(unpriced.source, 'unpriced', unknown);
+    assert.equal(unpriced.breakdown.equivalentUsd, 0, unknown);
+    assert.equal(unpriced.breakdown.totalTokens, 3_000_000, unknown);
+  }
+
+  // Runtime override beats builtin for bare and google/-prefixed suffixed models.
+  await loadMockRuntimePricing(t, {
+    'gemini-helium': {
+      input_cost_per_token: 2 / 1_000_000,
+      output_cost_per_token: 10 / 1_000_000,
+      cache_read_input_token_cost: 0.1 / 1_000_000,
+    },
+    'google/gemini-helium': {
+      input_cost_per_token: 2.5 / 1_000_000,
+      output_cost_per_token: 12 / 1_000_000,
+      cache_read_input_token_cost: 0.12 / 1_000_000,
+    },
+  });
+  const bareRuntime = priceAntigravityModelTokens('gemini-helium-xhigh', tokens);
+  assert.equal(bareRuntime.source, 'runtime');
+  assert.ok(Math.abs(bareRuntime.breakdown.equivalentUsd - 12.1) < 1e-9);
+  const prefixedRuntime = priceAntigravityModelTokens('google/gemini-helium-tiered-high', tokens);
+  assert.equal(prefixedRuntime.source, 'runtime');
+  assert.ok(Math.abs(prefixedRuntime.breakdown.equivalentUsd - 14.62) < 1e-9);
+
+  // Custom override beats runtime; unrelated provider wildcard does not match google/.
+  setCustomModelPricing(JSON.stringify({ 'openai/*': 'ignore' }));
+  assert.equal(priceAntigravityModelTokens('google/gemini-helium-high', tokens).source, 'runtime');
+
+  setCustomModelPricing(JSON.stringify({ 'gemini-helium': { input: 4, output: 20, cacheRead: 0.2 } }));
+  for (const label of ['gemini-helium-high', 'google/gemini-helium-tiered-xhigh']) {
+    const custom = priceAntigravityModelTokens(label, tokens);
+    assert.equal(custom.source, 'custom', label);
+    assert.ok(Math.abs(custom.breakdown.equivalentUsd - 24.2) < 1e-9, label);
+  }
+
+  setCustomModelPricing(JSON.stringify({
+    'google/*': 'ignore',
+    'gemini-helium': { input: 4, output: 20, cacheRead: 0.2 },
+  }));
+  const ignored = priceAntigravityModelTokens('google/gemini-helium-xhigh', tokens);
+  assert.equal(ignored.source, 'custom');
+  assert.equal(ignored.breakdown.equivalentUsd, 0);
+  const bareCustom = priceAntigravityModelTokens('gemini-helium-xhigh', tokens);
+  assert.equal(bareCustom.source, 'custom');
+  assert.ok(Math.abs(bareCustom.breakdown.equivalentUsd - 24.2) < 1e-9);
+});
+
+test('current price caching after LiteLLM fetch does not override historical dated Sonnet 5.5 rates', async (t) => {
+  t.after(async () => {
+    await loadMockRuntimePricing(t, { 'synthetic-pricing-reset': { input_cost_per_token: 0 } });
+  });
+
+  await loadMockRuntimePricing(t, {
+    'claude-sonnet-5-5': {
+      input_cost_per_token: 2 / 1_000_000,
+      output_cost_per_token: 10 / 1_000_000,
+      cache_creation_input_token_cost: 2.5 / 1_000_000,
+      cache_creation_1h_input_token_cost: 4 / 1_000_000,
+      cache_read_input_token_cost: 0.1 / 1_000_000,
+    },
+  });
+
+  const oct1 = '2026-10-01T00:00:00Z';
+  assert.equal(getModelPricing('claude-sonnet-5-5', oct1)?.cache_read_input_token_cost, 0.2 / 1_000_000);
+  assert.equal(getModelPricing('claude-sonnet-5-5')?.cache_read_input_token_cost, 0.1 / 1_000_000);
+  assert.equal(getModelPricing('claude-sonnet-5-5', oct1)?.cache_read_input_token_cost, 0.2 / 1_000_000);
+  assert.equal(getModelPricing('claude-sonnet-5-5')?.cache_read_input_token_cost, 0.1 / 1_000_000);
 });

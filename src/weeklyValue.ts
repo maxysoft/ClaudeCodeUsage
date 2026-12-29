@@ -1,5 +1,5 @@
-import { calculateCostFromPricing, getExactModelPricing, getPricingBackend, getPricingLastFetched } from './pricing';
-import { ClaudeUsageRecord } from './types';
+import { calculateCostFromPricing, getCodexEstimatePricing, getExactModelPricing, getPricingRevision } from './pricing';
+import { ClaudeUsageRecord, ModelPricing } from './types';
 import { ProviderTokenCounts, UsageProvider } from './providers/providerTypes';
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
@@ -111,7 +111,7 @@ export function equivalentUsageFromProviderTokens(
   intervalStart?: number,
   intervalEnd?: number,
 ): WeeklyEquivalentUsage {
-  const cost = equivalentCostBreakdownFromProviderTokens(model, tokens);
+  const cost = codexCostBreakdown(tokens, getExactModelPricing(model));
   const interval = {
     ...(Number.isFinite(intervalStart) ? { intervalStart } : {}),
     ...(Number.isFinite(intervalEnd) ? { intervalEnd } : {}),
@@ -126,15 +126,20 @@ export function equivalentUsageFromProviderTokens(
   };
 }
 
-/** Price one exact Codex model bucket into auditable API-equivalent segments.
- * Unknown models remain entirely unpriced. Cached input and reasoning are
- * subsets of input/output respectively, so neither is counted twice. */
+/** Price one Codex model bucket at its configured or built-in API rate. */
 export function equivalentCostBreakdownFromProviderTokens(
   model: string,
   tokens: ProviderTokenCounts,
 ): EquivalentCostBreakdown {
+  return codexCostBreakdown(tokens, getCodexEstimatePricing(model));
+}
+
+/** Cached input and reasoning are subsets of input and output respectively. */
+function codexCostBreakdown(
+  tokens: ProviderTokenCounts,
+  pricing: ModelPricing | null,
+): EquivalentCostBreakdown {
   const totalTokens = tokenTotal(tokens);
-  const pricing = getExactModelPricing(model);
   if (!pricing) {
     return {
       equivalentUsd: 0,
@@ -183,22 +188,21 @@ function claudeEquivalentRow(record: ClaudeUsageRecord): WeeklyEquivalentUsage |
     finiteNonNegative(usage.output_tokens) +
     finiteNonNegative(usage.cache_creation_input_tokens ?? 0) +
     finiteNonNegative(usage.cache_read_input_tokens ?? 0);
-  const pricing = getExactModelPricing(model, timestamp);
+  const pricing = getExactModelPricing(model, record.timestamp);
   // Non-Claude proxy models do not consume an Anthropic subscription window.
   if (!pricing || !model.toLowerCase().includes('claude')) {
     return { timestamp, equivalentUsd: 0, pricedTokens: 0, totalTokens };
   }
   return {
     timestamp,
-    equivalentUsd: calculateCostFromPricing(usage, pricing),
+    equivalentUsd: calculateCostFromPricing(usage, pricing, model),
     pricedTokens: totalTokens,
     totalTokens,
   };
 }
 
 let pricedRows = {
-  pricing: getPricingLastFetched(),
-  backend: getPricingBackend(),
+  revision: getPricingRevision(),
   rows: new WeakMap<ClaudeUsageRecord, WeeklyEquivalentUsage | null>(),
 };
 
@@ -207,10 +211,9 @@ let pricedRows = {
 export function claudeWeeklyEquivalentUsage(
   records: ClaudeUsageRecord[],
 ): WeeklyEquivalentUsage[] {
-  const pricing = getPricingLastFetched();
-  const backend = getPricingBackend();
-  if (pricedRows.pricing !== pricing || pricedRows.backend !== backend) {
-    pricedRows = { pricing, backend, rows: new WeakMap() };
+  const revision = getPricingRevision();
+  if (pricedRows.revision !== revision) {
+    pricedRows = { revision, rows: new WeakMap() };
   }
   const rows: WeeklyEquivalentUsage[] = [];
   for (const record of records) {

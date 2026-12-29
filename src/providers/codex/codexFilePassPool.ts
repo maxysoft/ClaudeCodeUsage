@@ -2,6 +2,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { Worker } from 'node:worker_threads';
 
+import { resolveWorkerScript } from '../../workerPath';
+
 import {
   CodexFilePassBatchRunner,
   CodexFilePassOutcome,
@@ -38,7 +40,7 @@ export function recommendedCodexBackfillWorkers(
 }
 
 function defaultWorkerFactory(): CodexFilePassWorkerLike {
-  return new Worker(path.join(__dirname, 'codexFilePassWorker.js'));
+  return new Worker(resolveWorkerScript(__dirname, path.join('providers', 'codex', 'codexFilePassWorker.js')));
 }
 
 interface WorkerSlot {
@@ -146,8 +148,8 @@ export class CodexFilePassPool {
       slot.worker.on('error', () => {
         this.failActive(new Error('Codex file pass worker failed'));
       });
-      slot.worker.on('exit', (code) => {
-        if (!this.disposed && code !== 0 && slot.sequence !== undefined) {
+      slot.worker.on('exit', () => {
+        if (!this.disposed && slot.sequence !== undefined) {
           this.failActive(new Error('Codex file pass worker stopped'));
         }
       });

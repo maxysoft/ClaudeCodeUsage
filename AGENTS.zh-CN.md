@@ -5,10 +5,10 @@
 
 ## 产品定位与范围
 
-- Claude Code Usage 是一个读取本地 Claude Code 与 Codex 用量日志的
+- Claude Code Usage 是一个读取本地 Claude Code、Codex 与 Antigravity 用量日志的
   VS Code 扩展。Claude 保留精确 token 总量、成本估算与 OAuth 配额；
-  v2.3.0 直接包含 Codex Beta，提供 provider-specific 的本地用量与优化视图，
-  以及明确标注的 API 等效成本估算；不得把估算冒充账单或订阅扣费，
+  v2.3.0 直接包含 Codex Beta 及后续接入的 Antigravity (Beta)，提供 provider-specific
+  的本地用量与优化视图，以及明确标注的 API 等效成本估算；不得把估算冒充账单或订阅扣费，
   也不假定其指标与 Claude 账单等价。
 - 保留既有产品身份与 Claude 工作流，同时增加 provider-neutral contract。
   Claude 与 Codex 仪表盘必须复用同一组 provider-aware render function 和同一份 CSS contract。
@@ -60,10 +60,16 @@
 - `src/webview.ts`：Claude/Codex 唯一一套 provider-aware dashboard HTML 与客户端行为，
   以及既有宿主收据／提示所有权。新增纯计算和资格规则进入领域模块，不另建 renderer
   或重复扫描器；Compare 绝不跨 provider 求和成本或配额。
-- `src/i18n.ts`：八个 UI locale 的全部用户可见文案。
+- `src/i18n.ts`：十种界面语言的全部用户可见文案。
 - `src/types.ts`：共享 contract。
 - 改变模块职责或数据流前先读 `ARCHITECTURE.md`；若该变化需要维护者审阅，
   同时提供忠实的简体中文 review companion。
+
+### 模型定价与历史视图
+
+- 新增型号或别名时，按[定价修改指南](ARCHITECTURE-zh-CN.md#模型定价修改指南)核对内置价表、供应商的 Token 口径和当前成就参考价。运行 `pricingCoverage.test.ts` 及相关供应商和金额测试。确有意保留的差异，在精确型号旁写明原因。
+- 已发布的成就费率与别名保持不变。变更价表时新建版本，在 `achievementReferenceBooks.ts` 登记对应供应商并保留旧徽章的读取能力。运行时价格覆盖不进入成就计算。
+- 项目成长史、原生时间线和版本回顾共用 `projectHistory/` 的项目身份与有效用量判定。年度报告读取各供应商已经生成的每日汇总。修改这些边界时，覆盖快照失效、目录歧义和部分数据三种场景。
 
 ## 安全与隐私不变量
 
@@ -144,6 +150,20 @@ npm ci --prefix .github/build-tools --ignore-scripts
   不替换日常安装，不把默认 profile 的直接安装当作测试捷径。
 - 纯文档修订核对相关事实、链接和文档／政策测试，不产生新的运行期、原生、性能或发布通过结论。
 
+### 产品品味与克制规约
+
+- 做冷静、可信的开发者仪器，而不是推销看板或功能杂物间。每一个新增按钮、徽章或卡片
+  都必须清晰回答一个真实用户问题；宁可删减重复或冲突控件，也不堆叠无实际作用或互相
+  打架的开关。
+- 高频日常数据视图（总览、会话、工作区、分析、成就、对比）底部不得反复挂载评分／点 Star
+  等推广提示条，也不得把此类提示钉在吸顶操作栏里；反馈／评分链接只放在设置页底部、
+  年度报告滚动区底部这类低频克制位置。
+- 顶部主导航专注供应商切换与核心数据标签页；分享卡片、年度报告、版本回顾等低频创作
+  与复盘能力集中放在「分享工作台」内的显眼位置以及命令面板中，不挤占日常主标题栏。
+- 诚实的状态表达也是产品品味的一部分：索引重建或局部回填期间，不得直接把数据闪成 0、
+  用无关提示（如 Claude 30 天留存）掩盖重建进度，也不得在后台刷新时粗暴打断用户正在
+  浏览或导出的弹窗、预览、抽屉与输入框。
+
 ### 插件范围内的视觉优化
 
 - 保留现有导航、标签页、交互方式和紧凑插件密度。
@@ -188,13 +208,38 @@ webview 更新可能整页替换，也可能使用供应商面板 live patch。�
 “操作 → 更新 → reload → 状态仍在”的测试，保持相关焦点与滚动锚点。
 只验证首次渲染的静态断言不构成验收。
 
+### 全量视觉、交互、生命周期与性能自动验收
+
+凡涉及 UI、文案、刷新调度、索引重建或导出的改动，在提交审阅或发版前，智能体必须
+基于真实水合 webview harness 执行自动化与读图验收，不得依赖人工事后踩坑发现：
+
+- **三端全 Tab 读图验收**：对受影响的三个供应商（`Claude`、`Codex`、`Antigravity`）
+  与 `Compare` 对比页，逐一截取受影响的标签页、子标签页、弹窗与抽屉，覆盖深色／浅色、
+  中／英文以及窄屏（`360px`／`520px`）和桌面端（`1280px`）视口并**直接读图核验**。
+  确认无非预期文档横向溢出（`0px`）、正文对比度达标（WCAG AA ≥ 4.5:1）、无裁切或
+  重叠文案、无未翻译下拉选项、无过时标签页名称。
+- **逐按钮端到端交互验证**：实际点击验证每个新增或修改的按钮、下拉框、复选框、筛选、
+  钻取、导出及命令面板入口——包含加载／禁用反馈、空态与错误提示、键盘可达性，以及
+  保存对话框覆盖已有文件的真实写入测试。**严禁在 webview 客户端代码中调用
+  `window.confirm()`、`window.alert()` 或 `window.prompt()`**（VS Code webview 会
+  静默拦截）；破坏性或覆盖类确认必须通过 Extension Host 的
+  `vscode.window.showWarningMessage(..., { modal: true })` 完成。
+- **后台刷新与索引重建混沌验收**：在年度报告弹窗、分享工作台、设置搜索／定价编辑器、
+  会话抽屉、项目成长史及展开的 `<details>`／工作区分组处于打开状态时，主动注入
+  `dashboardDataPatch` 与进度推送，验证不清空预览、不弹跳滚动条、不抢焦点、不中断
+  正在进行的导出保存、不折叠用户已展开区块；同时覆盖重建中／局部覆盖／历史年份某端
+  无活动场景，确保展示诚实的逐供应商状态与真正触发刷新的重试入口。
+- **零抖动性能门禁**：无变化的空闲轮询与文件监听不得触发面板 `innerHTML` 替换（`0` 次
+  panel patch）；高频进度推送只能走轻量定向消息，不得混入面板 HTML 缓存键；多轮历史
+  回填衔接不得以 0ms 紧循环反复翻转 `*Refreshing` 状态。
+
 ## 本地化与审阅文档
 
-- 每个用户可见字符串都通过 `I18n` 覆盖八个 UI locale：`en`、`de-DE`、
-  `zh-TW`、`zh-CN`、`ja`、`ko`、`pt-BR`、`id`。
-- 九份 README 必须一起更新：`README.md`、`README-en.md`、`README-de-DE.md`、
+- 每个用户可见字符串都通过 `I18n` 覆盖十个 UI locale：`en`、`de-DE`、
+  `zh-TW`、`zh-CN`、`ja`、`ko`、`pt-BR`、`id`、`tr`、`fr`。
+- 十一份 README 必须一起更新：`README.md`、`README-en.md`、`README-de-DE.md`、
   `README-zh-CN.md`、`README-zh-TW.md`、`README-ja.md`、`README-ko.md`、
-  `README-pt-BR.md`、`README-id.md`。
+  `README-pt-BR.md`、`README-id.md`、`README-tr.md`、`README-fr.md`。
 - README 版本概要沿用既有按 minor 版本组织的 What's New 格式：
   简短列出功能，不写实现日记，也不另造一份操作手册。
   详细规则、存储约定和验证证据放入所链接的文档，例如 `LOCAL-DATA.md`、
@@ -265,7 +310,7 @@ webview 更新可能整页替换，也可能使用供应商面板 live patch。�
 
 - 归因必须写实际 generator。当前 first-pass runner 默认使用 DeepSeek，不得改标 Codex。
 - trusted footer 由 wrapper 而不是模型输出负责，并且只能出现一次。
-- 在九份 README 中把 Claude Code 与 OpenAI Codex 记为开发工具；不得把工具放入
+- 在十一份 README 中把 Claude Code 与 OpenAI Codex 记为开发工具；不得把工具放入
   Release Drafter 的人类 contributor 列表。主要撰写代码的 OpenAI Codex commit 必须
   带以下精确 trailer：
 

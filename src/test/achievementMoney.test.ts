@@ -7,6 +7,7 @@ import {
   type AchievementMoneyModelBucket,
 } from '../achievementMoney';
 import { getModelPricing, setPricingBackend } from '../pricing';
+import { isPublishedAchievementReferencePricebook } from '../achievementReferenceBooks';
 
 const backend = 'anthropic' as const;
 const claude = (model: string | undefined, usage: {
@@ -23,7 +24,7 @@ test('frozen reference versions include backend and cannot follow dashboard muta
   const book = getAchievementMoneyPricebook(backend);
   const aws = getAchievementMoneyPricebook('aws-bedrock-in-region');
   assert.notEqual(book.version, aws.version);
-  assert.equal(book.referenceDate, '2026-10-09');
+  assert.equal(book.referenceDate, '2026-11-30');
   assert.equal(book.backend, backend);
   assert.ok(Object.isFrozen(book) && Object.isFrozen(book.prices));
   assert.ok(Object.isFrozen(book.prices['claude-opus-5-5']));
@@ -41,6 +42,44 @@ test('frozen reference versions include backend and cannot follow dashboard muta
   } finally {
     rate.input_cost_per_token = original;
     setPricingBackend(backend);
+  }
+});
+
+test('December Codex reference prices GPT-6.3 Astra once per token and keeps other books separate', () => {
+  const book = getAchievementMoneyPricebook('openai');
+  assert.equal(book.version, 'api-reference-2026-12-openai-v1');
+  assert.equal(isPublishedAchievementReferencePricebook('codex', book.version), true);
+  assert.equal(isPublishedAchievementReferencePricebook('claude', book.version), false);
+  assert.equal(book.referenceDate, '2026-12-13');
+  assert.deepEqual(book.prices['gpt-6.3-astra'], { input: '8', cacheRead: '0.4', output: '40' });
+  assert.ok(Object.isFrozen(book.prices['gpt-6.3-astra']));
+  for (const id of ['gpt-6.3-astra', 'openai/gpt-6.3-astra']) {
+    const bucket = codex(id, 2_000_000, 1_000_000, 1_000_000, 750_000);
+    const result = priceAchievementModelBucket(bucket, 'openai');
+    assert.equal(result.canonicalModel, 'gpt-6.3-astra');
+    assert.equal(result.microUsd, 48_400_000);
+    assert.equal(result.pricedTokens, 3_000_000);
+    for (const [other, expectedVersion] of [
+      ['anthropic', 'api-reference-2026-11-anthropic-v1'],
+      ['aws-bedrock-in-region', 'api-reference-2026-11-aws-bedrock-in-region-v1'],
+      ['google', 'api-reference-2026-12-google-v1'],
+    ] as const) {
+      const otherBook = getAchievementMoneyPricebook(other);
+      assert.equal(otherBook.version, expectedVersion);
+      assert.equal(otherBook.aliases[id], undefined);
+      assert.equal(priceAchievementModelBucket(bucket, other).microUsd, null);
+    }
+  }
+});
+
+test('unverified Astra variants and provider prefixes cannot contribute to monetary achievements', () => {
+  for (const id of ['gpt-6.3-astra-fast', 'gpt-6.3-astra-20261212', 'gpt-6.3-astra[1m]',
+    'proxy/gpt-6.3-astra', 'openai/openai/gpt-6.3-astra', 'openai/gpt-6.3-astra\n']) {
+    const result = priceAchievementModelBucket(codex(id), 'openai');
+    assert.equal(result.reason, 'unknown-model', id);
+    assert.equal(result.microUsd, null, id);
+    assert.equal(result.pricedTokens, 0, id);
+    assert.equal(result.totalTokens, 110, id);
   }
 });
 
@@ -147,4 +186,75 @@ test('unsupported backend models remain unpriced without an Anthropic fallback',
   assert.equal(result.reason, 'missing-rate');
   assert.equal(result.microUsd, null);
   assert.throws(() => getAchievementMoneyPricebook('invented' as any), RangeError);
+});
+
+test('Nov 2026 models (GPT-6.2 Astra/Sol, GPT-6.1 Terra, GPT-5.4 mini/nano, Fable 5.2, Haiku 5.5, Gemini 3.6 Flash) use exact frozen rates and retain 2026-10 book compatibility', () => {
+  assert.equal(isPublishedAchievementReferencePricebook('codex', 'api-reference-2026-10-openai-v1'), true);
+  assert.equal(isPublishedAchievementReferencePricebook('codex', 'api-reference-2026-11-openai-v1'), true);
+  assert.equal(isPublishedAchievementReferencePricebook('claude', 'api-reference-2026-10-anthropic-v1'), true);
+  assert.equal(isPublishedAchievementReferencePricebook('claude', 'api-reference-2026-11-anthropic-v1'), true);
+  assert.equal(isPublishedAchievementReferencePricebook('antigravity', 'api-reference-2026-11-google-v1'), true);
+
+  assert.equal(priceAchievementModelBucket(codex('gpt-6.2-astra', 1_000_000, 500_000, 100_000, 0), 'openai').microUsd, 8_200_000);
+  assert.equal(priceAchievementModelBucket(codex('gpt-6.2-sol', 1_000_000, 500_000, 100_000, 0), 'openai').microUsd, 2_050_000);
+  assert.equal(priceAchievementModelBucket(codex('gpt-6.1-terra', 1_000_000, 500_000, 100_000, 0), 'openai').microUsd, 1_025_000);
+  assert.equal(priceAchievementModelBucket(codex('gpt-5.4-mini', 1_000_000, 0, 100_000, 0), 'openai').microUsd, 1_200_000);
+  assert.equal(priceAchievementModelBucket(codex('gpt-5.4-nano', 1_000_000, 0, 1_000_000, 0), 'openai').microUsd, 1_450_000);
+  assert.equal(priceAchievementModelBucket(claude('claude-fable-5-2', { input_tokens: 1_000_000, output_tokens: 100_000 }), 'anthropic').microUsd, 12_000_000);
+  assert.equal(priceAchievementModelBucket(claude('claude-haiku-5-5', { input_tokens: 1_000_000, output_tokens: 1_000_000 }), 'aws-bedrock-in-region').microUsd, 660_000);
+  assert.equal(priceAchievementModelBucket({
+    provider: 'antigravity', model: 'gemini-3.6-flash',
+    tokens: { inputTotal: 1_000_000, cachedInput: 0, outputTotal: 100_000 },
+  }, 'google').microUsd, 2_250_000);
+});
+
+test('December Google reference prices Gemini Helium, keeps November book readable, and isolates other books', () => {
+  const book = getAchievementMoneyPricebook('google');
+  assert.equal(book.version, 'api-reference-2026-12-google-v1');
+  assert.equal(book.referenceDate, '2026-12-18');
+  assert.equal(isPublishedAchievementReferencePricebook('antigravity', 'api-reference-2026-11-google-v1'), true);
+  assert.equal(isPublishedAchievementReferencePricebook('antigravity', 'api-reference-2026-12-google-v1'), true);
+  assert.equal(isPublishedAchievementReferencePricebook('claude', 'api-reference-2026-12-google-v1'), false);
+  assert.equal(isPublishedAchievementReferencePricebook('codex', 'api-reference-2026-12-google-v1'), false);
+  assert.deepEqual(book.prices['gemini-helium'], { input: '1.5', output: '7.5', cacheRead: '0.075' });
+  assert.ok(Object.isFrozen(book.prices['gemini-helium']));
+
+  for (const id of ['gemini-helium', 'google/gemini-helium']) {
+    const bucket: AchievementMoneyModelBucket = {
+      provider: 'antigravity',
+      model: id,
+      tokens: { inputTotal: 2_000_000, cachedInput: 1_000_000, outputTotal: 1_000_000, reasoningOutput: 500_000 },
+    };
+    const result = priceAchievementModelBucket(bucket, 'google');
+    assert.equal(result.canonicalModel, 'gemini-helium', id);
+    // 1M fresh * $1.50 + 1M cached * $0.075 + 1M output * $7.50 = $9.075
+    assert.equal(result.microUsd, 9_075_000, id);
+    assert.equal(result.pricedTokens, 3_000_000, id);
+    for (const other of ['anthropic', 'aws-bedrock-in-region', 'openai'] as const) {
+      const otherBook = getAchievementMoneyPricebook(other);
+      assert.equal(otherBook.aliases[id], undefined, `${other}:${id}`);
+      const otherResult = priceAchievementModelBucket(bucket, other);
+      assert.equal(otherResult.reason, 'unknown-model', `${other}:${id}`);
+      assert.equal(otherResult.microUsd, null, `${other}:${id}`);
+    }
+  }
+
+  for (const unverified of [
+    'gemini-helium-preview',
+    'gemini-helium-fast',
+    'gemini-helium-20261218',
+    'gemini-helium[1m]',
+    'proxy/gemini-helium',
+    'google/google/gemini-helium',
+    'google/gemini-helium\n',
+  ]) {
+    const result = priceAchievementModelBucket({
+      provider: 'antigravity',
+      model: unverified,
+      tokens: { inputTotal: 100, cachedInput: 0, outputTotal: 10 },
+    }, 'google');
+    assert.equal(result.reason, 'unknown-model', unverified);
+    assert.equal(result.microUsd, null, unverified);
+    assert.equal(result.pricedTokens, 0, unverified);
+  }
 });

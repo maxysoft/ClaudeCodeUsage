@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as os from 'node:os';
@@ -359,7 +359,7 @@ test('settled terminal compression failures do not keep the worker in expedited 
   let pools = 0;
   for (const indexedFiles of [1, 0]) {
     const previous = createEmptyCodexIndex(request.timeZone);
-    previous.files['corrupt-log'] = {} as any;
+    previous.files['corrupt-log'] = { aggregate: { session: {} } } as any;
     Object.assign(previous.coverage, { indexedFiles, totalFiles: 2, complete: false, terminalFiles: 1 });
     Object.assign(previous.coverage.period.allTime, { migratedFiles: indexedFiles, totalFiles: 2, complete: false });
     await runCodexWorkerRefresh({ type: 'refresh', requestId: `terminal-${indexedFiles}`, ...request }, {

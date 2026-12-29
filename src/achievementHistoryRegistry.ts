@@ -13,8 +13,12 @@ const HISTORY_COUNTERS=new Set(['sonnet-main','opus-cannon','haiku-worker','cach
  'weekly-volume','astra-regular','sol-regular','luna-regular','active-day-streak','active-days','cumulative-volume',
  'codex-output','codex-cache-read','astra-days','sol-days','luna-days','sonnet-days','opus-days','haiku-days',
  'dual-provider-days','active-weeks','weekly-average','three-family-day',
- 'claude-api-total','claude-api-week','codex-api-total','codex-api-week']);
-const COUNTER_OVERRIDES:Readonly<Record<string,string>>={'streak-machine':'active-day-streak','dual-provider-day':'dual-provider-days'};
+ 'claude-api-total','claude-api-week','codex-api-total','codex-api-week','tri-provider-days',
+ 'antigravity-gemini-pro','antigravity-gemini-neon','antigravity-gemini-flash','antigravity-gemini-pro-days',
+ 'antigravity-gemini-neon-days','antigravity-gemini-flash-days','antigravity-output','antigravity-cache-read',
+ 'antigravity-sessions','antigravity-api-total','antigravity-api-week']);
+const COUNTER_OVERRIDES:Readonly<Record<string,string>>={'streak-machine':'active-day-streak','dual-provider-day':'dual-provider-days',
+ 'tri-provider-day':'tri-provider-days'};
 const seriesFor=new Map(Object.entries(ACHIEVEMENT_SERIES).flatMap(([name,ids])=>ids.map(id=>[id,name] as const)));
 const shapes=new Map(ACHIEVEMENT_DEFINITIONS.map(r=>[r.id,{target:r.target,group:r.group,ruleVersion:achievementRuleVersion(r.id),
  series:seriesFor.get(r.id)??null,baseId:LONG_TERM_ACHIEVEMENT_DEFINITIONS.find(x=>x.id===r.id)?.baseId??null,

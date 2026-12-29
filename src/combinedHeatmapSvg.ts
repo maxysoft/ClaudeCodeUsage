@@ -118,12 +118,16 @@ export interface CombinedHeatmapSvgOptions {
   };
 }
 
+const COMBINED_COMPACT_FORMATTERS = new Map<string, Intl.NumberFormat>();
+
 function compactNumber(value: number, locale = 'en'): string {
   if (locale !== 'en') {
-    return new Intl.NumberFormat(locale, {
-      notation: 'compact',
-      maximumFractionDigits: 1,
-    }).format(value);
+    let fmt = COMBINED_COMPACT_FORMATTERS.get(locale);
+    if (!fmt) {
+      fmt = new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 });
+      COMBINED_COMPACT_FORMATTERS.set(locale, fmt);
+    }
+    return fmt.format(value);
   }
   const absolute = Math.abs(value);
   const format = (scaled: number): string => scaled.toFixed(1).replace(/\.0$/, '');
@@ -155,9 +159,11 @@ export function renderCombinedHeatmapSvg(
     processedTokens: artifactCopy.processedTokens,
     footerNote: artifactCopy.combinedFooter,
   };
+  const hasAntigravity = window.totals.antigravityProcessed !== undefined;
   const subtitle = [
     `Claude ${compactNumber(window.totals.claudeProcessed, locale)}`,
     `Codex ${compactNumber(window.totals.codexProcessed, locale)}`,
+    ...(hasAntigravity ? [`Antigravity (Beta) ${compactNumber(window.totals.antigravityProcessed ?? 0, locale)}`] : []),
     `${labels.combined} ${compactNumber(window.totals.combinedProcessed, locale)} ${labels.processedTokens}`,
   ].join(' · ');
   const palette = normalizeCombinedHeatmapPalette(options.palette);
@@ -186,10 +192,12 @@ export function renderCombinedHeatmapSvg(
       const usage = window.daily[dateISO] ?? {
         claudeProcessed: 0,
         codexProcessed: 0,
+        ...(hasAntigravity ? { antigravityProcessed: 0 } : {}),
         combinedProcessed: 0,
       };
       return `${dateISO} · Claude: ${compactNumber(usage.claudeProcessed, locale)} · ` +
         `Codex: ${compactNumber(usage.codexProcessed, locale)} · ` +
+        (hasAntigravity ? `Antigravity (Beta): ${compactNumber(usage.antigravityProcessed ?? 0, locale)} · ` : '') +
         `${labels.combined}: ${compactNumber(usage.combinedProcessed, locale)} ${labels.processedTokens}`;
     },
   });

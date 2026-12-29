@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import * as path from 'node:path';
 
 const root = path.resolve(__dirname, '..', '..');
@@ -91,12 +91,16 @@ test('Claude advice consumes the materialized index snapshot instead of rebuildi
 });
 
 test('the advice preview verifies and shows the fallback body behind a localized label in every locale', () => {
-  const webview = readFileSync(path.join(root, 'src', 'webview.ts'), 'utf8');
+  const webview = readFileSync(path.join(root, 'src', 'webview', 'client', 'dashboardRuntime.js'), 'utf8');
   assert.match(webview, /message\.fallbackBody/);
   assert.match(webview, /message\.fallbackSha256/);
   assert.match(webview, /__adviceCopy\.fallbackBodyLabel/);
-  const i18n = readFileSync(path.join(root, 'src', 'i18n.ts'), 'utf8');
-  assert.equal(i18n.match(/^\s+fallbackBodyLabel:/gm)?.length, 9);
+  const locales = path.join(root, 'src', 'i18n', 'locales');
+  const files = readdirSync(locales);
+  assert.equal(files.length, 10);
+  for (const file of files) {
+    assert.equal(readFileSync(path.join(locales, file), 'utf8').match(/^\s+fallbackBodyLabel:/gm)?.length, 1, file);
+  }
 });
 
 test('Claude advice reuses the render snapshot only when it came from the committed index', () => {

@@ -4,14 +4,14 @@
 > provider 行为变化时必须同步更新。英文版见
 > [`ARCHITECTURE.md`](ARCHITECTURE.md)。
 > 双语 [`v2.3.1 本地数据契约`](docs/superpowers/specs/2026-09-02-v2.3.1-local-data-contract.zh-CN.md)
-> 是字段级历史基线；[`LOCAL-DATA.zh-CN.md`](LOCAL-DATA.zh-CN.md) 是当前 2.5.0
+> 是字段级历史基线；[`LOCAL-DATA.zh-CN.md`](LOCAL-DATA.zh-CN.md) 是当前 2.6.2
 > 数据清单与后续字段、保留、迁移、清除、导出的版本化补充。其明确的后续章节只覆盖
 > 对应事项；未变化的基线隐私规则继续适用。
 
 ## 产品边界
 
 **Claude Code Usage** 继续保持 local-first、无 runtime dependency 和 read-mostly。
-v2.3.0 保留完整 Claude 体验，并增加 provider-specific 的 Codex Beta 用量与优化视图。
+v2.3.0 保留完整 Claude 体验，并增加 provider-specific 的 Codex 用量与优化视图。
 v2.3.1 候选在不改变 provider 计量口径的前提下，增加一套默认关闭、
 local-first 的建议有效性闭环、唯一的显式 BYOK 请求边界、可持久的历史任务状态、
 Codex 有界的本地每周重置观测历史，以及滚动 30 天的日期→小时投影。
@@ -28,8 +28,10 @@ Codex effort 统计及仅累计范围的金额新活动收据已完成接入。
 
 - Claude：精确的本地 token bucket、模型成本估算和 Anthropic OAuth 5 小时/每周配额。
 - Codex：本地 processed/fresh/cache/output/reasoning 指标、模型与 effort 拆分、
-  thread 结构、索引 coverage、quality flag 与结构化优化建议。已知模型还会显示明确限定的
-  API 等效成本估算；它绝不是账单或订阅扣费，未知模型保持未定价。
+  thread 结构、索引 coverage、quality flag 与结构化优化建议。仪表盘按已配置的自定义单价
+  或精确匹配的内置单价估算 API 等效成本。每周额度估算使用内置参考单价。
+- Antigravity（Beta）：使用 Gemini／Antigravity 本地用量，在已知单价时估算 API 等效成本，
+  并可选择启用额度查询。有数据时参与对比与成就。
 - 分享与对比（内部 provider 键仍为 `compare`）：分享与可比指标并列展示的导航／页标题，
   绝不把不同 provider 的成本、配额或 token 求和为误导性总量。
 
@@ -38,14 +40,19 @@ Codex effort 统计及仅累计范围的金额新活动收据已完成接入。
 打开、切换、预览以及本地 SVG/Markdown 导出严格不联网，也不请求 GitHub 身份；
 只有独立的发布动作可以执行该网络操作。
 
+仪表盘将旧标签页路由映射至对应的功能视图，并按配置的时区使用包含首尾日期的时间范围。区间统计使用已汇总的提供方数据和仅在扩展宿主内运行的现有索引读取逻辑，Codex 持久化索引格式保持原样。对比视图采用同一日期边界，其用量区域可在保留分享工作区的情况下单独更新。
+
 ## 模块地图（`src/`）
 
 | 模块 | 职责 |
 |---|---|
 | `extension.ts` | 激活、命令、设置、provider 生命周期、刷新编排、watcher、状态栏/webview 接线和匿名诊断。 |
+| `projectHistory/` | 按项目从各工具的现有索引提取活动日和数据覆盖情况。 |
+| `releaseRecap/` | 读取本地 Git 元数据，用纯函数计算版本范围和同期活动，管理命令流程、片尾预览与本地导出。 |
 | `claudeApiClient.ts` | 既有 Claude OAuth／额度请求及最近成功请求所用凭证的运行期单向身份信号；周节奏只读取该信号，不新增请求或凭证查询。另以只读方式为所选 Claude profile 当前持有的凭证派生同一信号，用于匹配其他窗口已核验的观测。 |
 | `dataLoader.ts` | 为精确兼容保留的 Claude 解析、校验、归因和内容分析 primitive。 |
-| `claudeIncrementalIndex.ts` | 生产环境 Claude 内存 per-file 索引：append-tail 解析、精确跨文件 response 去重、受影响 group 聚合、内容分析 contribution 和已物化 dashboard row。 |
+| `claudeIncrementalIndex.ts`、`claudeIndexStorage.ts`、`claudeIndexWorker.ts`、`claudeIndexClient.ts` | 生产环境 Claude per-file 增量索引（`P1c`）：append-tail 解析、单文件流式预去重与精确跨文件 response 去重、可原子回滚的原地大映射更新、增量 30 天分析窗口过期、原生 thinking／effort／`cost-state`／1h 缓存／subagent 提取、gzip 压缩基线与 `.json.delta` 增量脱敏磁盘持久化（`claude-index-v1-<hmac>.json`）及空闲自动销毁的独立 Worker 后台冷启动。 |
+| `claudeQuotaBurn.ts`、`claudeUiCopy.ts` | 纯内存 5 小时窗口燃烧速率／撞墙倒计时估算与 Claude 诊断／官方额度 10 语言本地化文案。 |
 | `achievements.ts`、`achievementCalendar.ts`、`achievementHours.ts` | 带版本的规则与数值 Token／日／周／小时证据；`codexAchievementCalendarProjection` 先解析全清单祖先关系，再选择有见证的日期，区分正向子集与全清单完整性。 |
 | `achievementActivity.ts`、`achievementIcons.ts`、`achievementShare.ts` | 白名单内的主动本地行为枚举、随插件打包的徽章查找与明确触发的自包含 SVG 导出。 |
 | `achievementGallery.ts`、`achievementOverview.ts`、`achievementRecordStore.ts` | 纯主题归属／记录投影、稳定目标、自动／手动展示选择及 ≤64 KiB 权威 v2 封套；最多六项有序手动固定，共用 v1 租约／迁移屏障。 |
@@ -53,13 +60,14 @@ Codex effort 统计及仅累计范围的金额新活动收据已完成接入。
 | `achievementMoney.ts`、`achievementMoneyScopes.ts`、`achievementMoneyCatalog.ts` | 六个供应商独立主题的固定美元参考价证据；Codex 周金额子集要求绑定全清单的日期证明及完整归日的计费／模型向量。定价覆盖独立于日期覆盖及仪表盘浮动估算。 |
 | `achievementMoneyOrigin.ts` | 仅运行期固定参考价增量校验、固定字段复制／经济上界及累计跨级必要／充分判断；独立于 Token 来源，不持久化为索引证明。 |
 | `achievementModels.ts` | 协作／彩虹及 Claude 家族的非金额模型标签识别，独立于固定计价别名；识别不证明远端型号身份或价格。 |
-| `achievementReferenceBooks.ts` | 三个明确已发布的 v1 参考价标签，用于读取已存金额记录，独立于当前价表选择与新增写入授权。 |
+| `achievementReferenceBooks.ts` | 明确已发布的历史 v1 参考价标签（含 `2026-11`/`2026-12` Google 与 Codex 价表），用于读取已存金额记录，独立于当前价表选择与新增写入授权。 |
 | `achievementTitles.ts` | 公开共用标题助手：等级单独显示时，仅移除由目录中点分隔的匹配本地化等级或其旧名后缀；ID 和固定项不变。 |
 | `achievementUnit.ts` | 图鉴与正式 SVG 共用的本地化单位选择；数值门槛仍由原目录定义，不改变授奖资格。 |
 | `achievementDetailPresentation.ts`、`achievementHistoryDates.ts`、`achievementCalibration.ts` | 精确共同条件展示、仅运行期逐级日志日期归约及受 guard 保护的本地增量校准；不新增持久存储或来源解析器。 |
 | `achievementEffortStatistics.ts`、`achievementCollaboration.ts` | 当前完整索引的 Codex 根任务 × effort 统计及既有联合等级条件；可选 `CodexAchievementSignals.effortStatistics` 按证明修订缓存，仅在已有 effort 广度详情显示。 |
+| `annualReview/` | 按需汇总自然年用量、比较模型家族、选择片段、生成 3 主题 × 4 样式卡片与 Markdown（`profile.ts`、`showcaseCard.ts`、`card.ts`），并导出本地 SVG/PNG（`export.ts`）。 |
 | `apiHeatmapDaily.ts`、`pricing.ts#getCurrentEstimatePricing` | 最多 366 日只读投影，按次缓存选中型号／组件的内存单价准入；保留当前成本标量，排除通用未知型号回退覆盖，不联网、不读全量记录。 |
-| `apiHeatmap.ts`、`apiHeatmapCopy.ts` | 白名单供应商／指标配置及规范本地 SVG／Markdown 产物；默认 Token、主动选择金额、供应商金额分块及八语产物文案。 |
+| `apiHeatmap.ts`、`apiHeatmapCopy.ts` | 白名单供应商／指标配置及规范本地 SVG／Markdown 产物；默认 Token、主动选择金额、供应商金额分块及九语产物文案。 |
 | `quotaPace.ts`、`quotaPaceAdapters.ts`、`quotaPaceSource.ts` | 纯周期均速计算、最多 16 个窗口的数值适配及使用原始成功额度观测的运行期账号／窗口连续性所有者；无 I/O、定时器或持久历史。 |
 | `providers/codex/codexHourProof.ts` | 与规范文件、已验证偏移、当前身份与谱系绑定的有界 UTC 输出小时证明；可选旧索引证明迁移不清零主用量。 |
 | `providers/codex/codexAchievementOrigin.ts` | 仅运行期主尾部 Token／固定参考金额下界；已知原生逐事件计价、受影响聚合差额准入、稳定规范谱系及固定复制 worker DTO；无持久索引字段或额外正文读取。 |
@@ -86,7 +94,7 @@ Codex effort 统计及仅累计范围的金额新活动收据已完成接入。
 | `statusBar.ts` / `codexStatus.ts` | Provider-specific 状态展示和通用 Claude 配额格式化；周节奏提示复用共享 I18n 文案，不改变简短文字及自定义格式。 |
 | `webview.ts` | Claude/Codex 唯一一套 provider-aware dashboard shell、共享 render function／client 行为、provider tab、Compare 与分享；当前也拥有宿主成就观测／收据／提示状态，不是纯展示模块。 |
 | `dashboardRefreshClient.ts` | 共享实时补丁的滚动锚点／焦点恢复，拒绝禁用控件并回退到稳定摘要；不执行供应商 I/O。 |
-| `i18n.ts` | 八个 UI locale 的全部用户可见文案。 |
+| `i18n.ts` | 十个 UI locale 的全部用户可见文案。 |
 | `types.ts` | 共享 extension 和 Claude contract。 |
 
 `quotaFormat.ts`、`dateKeys.ts`、`shareCard.ts`、`heatmap.ts`、`conversationLog.ts`、
@@ -96,6 +104,174 @@ Codex effort 统计及仅累计范围的金额新活动收据已完成接入。
 `webview.ts` 整合已接收结果、既有收据与展示。不为小功能另建数据生产者、renderer 或
 全语料扫描器。这些边界指导新增代码，不代表混合的旧方法已经拆出，也不要求顺带
 进行无关的大规模重构。
+
+## 模型定价修改指南
+
+| 修改内容 | 负责模块（位于 `src/`） | 需要验证的行为 |
+|---|---|---|
+| 内置型号、别名、后端或生效日期 | `pricing.ts` | 核对精确型号、缓存价格和生效日前后。区分内置价、用户覆盖和下载价。 |
+| Token 口径 | `providers/` 下对应的供应商适配器 | 归一化后的输入已含缓存读取，输出已含推理，两者都只计一次。 |
+| 新增成就费率或别名 | `achievementMoney.ts` | 为受影响的参考价表建立新版本。核对各后端共用别名和旧代理型号的覆盖范围。 |
+| 资格与历史 | `achievementMoneyScopes.ts`、`achievementReferenceBooks.ts` | 检查累计、已结束七日、会话或任务金额、推理档位统计以及旧徽章读取。 |
+| 报告 | `apiHeatmapDaily.ts`、`annualReview/sources.ts` | 复用已有的供应商估算。价格缺失时保留 Token 数，金额保持未知。 |
+
+`test/pricingCoverage.test.ts` 枚举各后端内置的原生文本型号，核对仅仪表盘计价的完整清单。
+新增遗漏和过期例外都会使测试失败。仪表盘的分时段促销价可以与冻结的成就费率不同。
+`pricing.ts` 中的单价解析缓存保留按日期生效的历史费率区间，避免缓存命中或运行时覆盖绕过带时间戳的参考价。
+调整参考价时，先核对排序后的费率与别名差异，再登记新版本及其测试指纹，保留已发版本的原指纹。
+
+### 项目活动的使用方
+
+`extension.ts` 只向原生时间线和版本回顾提供已经接纳的索引。供应商刷新失败时撤回对应数据，恢复后再提供。
+仪表盘可继续显示之前的观测并标明覆盖不完整。三个项目视图复用 `projectHistory/` 的日期和身份规则。
+只有不可变文件集合、覆盖情况和验证状态都没变时，才复用 Codex 的项目绑定。
+年度报告按本地日期汇总不同工具的活动，无需指定仓库。版本回顾只统计所选项目在标签区间内完整覆盖的自然日，因此两者的天数可能不同。
+
+## 原生项目时间线
+
+命令面板中的 `claudeCodeUsage.toggleNativeTimeline` 仅控制当前扩展宿主，默认关闭，
+不保存开关状态。`src/nativeTimeline/host.ts` 检查 VS Code 版本是否达到 1.145，
+并核实[正式时间线接口](https://code.visualstudio.com/updates/v1_145#_timeline-api-finalized)是否可用。
+扩展的引擎和类型基线仍为 1.74。能力缺失或注册失败时，仪表盘仍可使用。
+资源和工作区两个提供程序共用一个来源筛选项。关闭功能时一并注销这两个提供程序、
+相关监听器和会话列表命令。
+
+`src/projectHistory/` 从已接受的索引中确定项目活跃日和相关会话。
+`src/nativeTimeline/` 按完整 URI 绑定各个本地工作区根目录。资源请求必须与根目录
+完全匹配。工作区按检出分别列行，按工作区顺序为同名目录编号。
+按配置时区划分自然日，当天须有匹配的已索引会话和真实活动时间才会显示。
+日桶或小时桶不能充当时间戳。条目只表示项目整体活动，不提供用于文件比较的 `resourceUri`。
+
+时间线按目录分组，向共享目录表注入 `codexFolderKey` 函数。宿主以弱引用指向已接受的
+Codex 快照。冷读取按 `HISTORY_BATCH_SIZE` 让出执行权，刷新、注销和宿主取消都会中断扫描。
+`projectHistorySteps` 统一判定活动，`onObservation` 只传递确认过会话的 Claude 时刻。
+每次打开或翻页通过 `sessionsOn` 读取至多 25 个会话，使用 `sessionHandle` 在内存中
+关联时刻。摘要沿用同一个 QuickPick，返回列表恢复页码、筛选词和选中项。
+
+提供程序按需取数，每页最多 50 条，时间倒序，同一时刻按根目录序号排序。
+取消或过期的读取结果会被丢弃。单次注册期间，根目录、检出、时区和日期相同的条目在
+数据刷新后保持相同标识。签名游标仅对原资源或原工作区有效。
+展示会话列表前再次核对当前快照和根目录绑定。更换来源、工作区、时区或重置数据
+都会使原有请求和跳转失效。详见[本地数据与隐私](LOCAL-DATA.zh-CN.md)。
+
+## 版本开发回顾与片尾字幕
+
+`extension.ts` 注册 `claudeCodeUsage.releaseRecap`，按需提供各工具的现有索引。
+用户在受信任的本地工作区选择仓库根目录和两个标签。`releaseRecap/localGit.ts`
+核实仓库根目录，限制每次读取的时间和输出量，比较后复核所选引用和浅克隆状态。
+本机 Git 需支持 `--no-lazy-fetch`。
+
+- **提交历史**。一次遍历 `A...B` 区分两端独有的提交。`releaseRecap/range.ts`
+  统计从 B 可达且从 A 不可达的提交（`A..B`），包含合并提交，按对象去重。
+  在配置的时区内，按提交者时间统计不同的提交日。日期不影响提交集合。
+  两个标签指向同一提交时可确认新增零次。指向不同提交时，浅克隆无法确认差集。
+  倒序或分叉的标签不生成线性版本回顾。
+- **项目活动**。正向区间中，附注标签取标签作者时间，轻量标签取目标提交的提交者时间。
+  时间缺失或终点不晚于起点时，活动情况未知。`releaseRecap/story.ts` 从同一时区的
+  `projectHistory/` 读取活动日和覆盖情况。按 `[A, B)` 判断完整自然日，
+  通过相邻毫秒的本地日期变化识别日界，夏令时切换日无需满 24 小时。
+  完整覆盖的日期中，项目索引记录的用量大于零就计为一个活动日，
+  当天用过的每种工具各计一天。Claude 按每条记录实际观测到的工作目录匹配。
+  对恢复后分组不同的记录，稀疏映射 `visibleKeysByAlternateCwd` 可按实际目录取回。
+  Claude 与 Antigravity 的匹配都标作推定。Codex 和 Antigravity
+  只用用户明确选择的项目，跳过同名歧义。索引不完整时只算已观测到的日期。
+  缺少记录时用量未知。同期活动无法证明代码归属或贡献比例。
+
+项目选择与活动复核在批次间允许取消。活动由共享的 `projectHistorySteps` 计算。
+缺少模型或会话时仍保留可信的正用量日期，并标记部分覆盖。
+标签移动会使旧授权和别名失效，回到原仓库的标签选择步骤。
+片尾默认显示静态名录，由用户主动播放，可随时暂停。减少动态效果时仍能阅读全部内容。
+`releaseRecap/share.ts` 按白名单生成片尾、Markdown 和静态 SVG 共用的条目与说明。
+只有正向区间可以生成[默认匿名的分享预览](LOCAL-DATA.zh-CN.md#版本开发回顾与片尾字幕)。
+
+## 年度报告
+
+命令面板中的 `claudeCodeUsage.annualReview` 和分享区的独立按钮沿用仪表盘共享渲染逻辑，
+打开同一份报告。开启分享后，多工具用户从「分享与对比」进入，单工具用户在「总览」选择
+「所有」后进入。宿主按需提供所选年份、当前时刻、配置时区和已有日索引。无需定时任务、
+额外日志扫描或新依赖。
+
+- `annualReview/sources.ts` 按日期键列出候选年份，始终保留当年。它复用 Claude 日数据和
+  Codex 全期日数据。配置非 UTC 时区时，Antigravity 和日归属不确定的 Codex 需要从已有
+  索引提取所选区间内可核实的概览。核实后，候选年份仍可能没有可用数据。
+- `annualReview/session.ts` 在刷新时保留所选年份，即使它暂时不在候选列表中。
+  索引不完整时，不能断言此前观察到的活动已被移除。切换数据源会关闭原报告。
+- `annualReview/aggregate.ts` 在各工具的有序日数据中二分定位所选区间。按配置时区从
+  1 月 1 日统计至 12 月 31 日，当年统计至今天，包含首尾日期和闰日。拒绝未来年份，
+  排除时区未经核实或与配置不符的数据源。缺失日期保持未知，部分覆盖时只计已知下界。
+- `apiHeatmapDaily.ts` 保留各工具的计量口径。Claude 计入输入、输出、缓存写入和读取，
+  Codex 与 Antigravity 直接使用各自的已处理总量。Claude 费用估算及另外两种工具的
+  API 等值估算分别保留计价覆盖和已计价小计。报告不跨工具加总 Token、金额、时长或额度。
+- `annualReview/chapters.ts` 以各工具 Token 用量大于零的日期并集开场。私人的节奏片段
+  支持按月查看活跃日期和每天记录到的工具数。返回或更新后恢复阅读位置，关闭或重置时清除。
+  同日使用两种及以上工具只计一天，无法据此判断并行使用或工作时长。
+- `annualReview/modelChange.ts` 按 Claude 和 Antigravity 分别统计，每个模型家族在
+  每个活跃日只计一次。仅当该工具的本地索引完整、按日归属可核实，且上下半年各有唯一
+  领先家族并发生变化时才显示。下半年最多统计到所选截止日。Codex 缺少按日模型明细，
+  现有项目历史也不足以可靠地选出年度项目高光。
+- `annualReview/profile.ts` 与 `annualReview/showcaseCard.ts` 将已核验的自然年数据投影为
+  3 套主题（`telemetry`、`editorial`、`aurora`）与 4 种样式：`portrait`（默认完整画像）、
+  `engineering`（隐藏金额）、`github`（16:9 含 52 周微缩热力图）及 `anonymous`（委托
+  `card.ts` 执行严格匿名白名单）。Codex 线程数按年度去重统计独立线程而非按日累加；模型标签
+  经严格白名单格式化，Markdown 导出（`buildAnnualMarkdown`）与当前样式及开关一致。
+  隐私边界见[年度报告](LOCAL-DATA.zh-CN.md#年度报告)。
+- 没有可核实的活跃日时，不生成片段或导出卡片。报告不奖励 Token 消耗量或深夜使用。
+- 仅当处于 `anonymous` 模式、本地索引完整、至少有两个活跃月且用户在本次预览中主动勾选时，
+  才加入活跃天数最多的月份名称；并列月份全部列出，不附具体日期或各月天数。离开预览、换年、
+  刷新或重置后，授权失效。
+- `annualReview/export.ts` 在宿主内存中保留一份预览，保存时校验文档、视图、年份和不透明
+  预览 ID；支持保存本地 `.svg`（宿主原字节）或本地栅格化的 `.png`（经
+  `decodeValidatedPngBase64` 校验 PNG 文件头及 ≤16 MiB 上限），写入后均回读核对字节。
+
+## 构建与仪表盘生命周期（2.6.0）
+
+`npm run compile` 用 TypeScript 生成开发用 CommonJS 模块，并用 esbuild 构建浏览器资源。
+`npm run vscode:prepublish` 检查两套目标的类型，用 esbuild 生成生产 CommonJS 包
+`out/extension.js`，并将 VS Code API 保留为外部依赖。十个语言文件独立打包，
+由 `i18n.ts` 按当前语言按需加载。四个 CommonJS 工作线程入口保留在 `out/` 下的
+既定路径。`workerPath.ts` 从打包输出根目录或未打包调用方旁解析工作线程路径。
+
+仪表盘和侧栏伴侣分别加载 `out/webview-assets/` 中独立的浏览器 IIFE 脚本和 CSS。
+仪表盘使用经过转义的引导 JSON 初始化，通过事件委托处理操作。`webview.ts` 管理路由、
+供应商快照和当前面板缓存。页面外壳为非当前面板保留空容器。
+`dashboardRefreshClient.ts` 应用当前面板补丁并恢复滚动锚点和焦点。
+`retainContextWhenHidden: false` 允许 VS Code 释放隐藏文档。面板隐藏时推迟渲染与消息
+发送。新文档从 Webview 状态以及宿主内存中经校验的 `uiStateMirror` 恢复界面选择。
+
+`globalTimeRange.ts` 按配置时区校验预设和自定义范围，`timeRangeProjection.ts` 截取
+所选范围的供应商数据，`webview/routing.ts` 将旧标签页标识映射到对应功能视图。
+`webview/panels/` 包含概览、会话、工作区、洞察、对比与设置的渲染器。
+`sessionDrilldown.ts` 定义不透明选择键和可组合筛选，`webview/client/sessionDrawer.ts`
+负责内嵌会话抽屉。仅 Claude 支持按需打开本地对话，回复限定于当前文档。设置面板和
+`webview/client/settingsUx.ts` 使用 `customModelPricing.ts` 校验价格规则，并双向同步
+可视化编辑器和 JSON 字段。
+
+仅在主动导出明细时，才从内存中的 Claude 记录或 Codex、Antigravity 的范围读取器获取不受页面行数限制的分组。
+仪表盘保留显示上限。对比页与 `usageExport.ts` 共用 `comparisonTotals.ts` 计算非金额合计，
+`usageExport.ts` 保留带冒号命名空间的 Codex 模型别名（如 `gateway/team:model`）并继续拦截路径、URL 与自由文本。
+`budgetAlerts.ts` 按自然日统计至当日，提醒检查独立于仪表盘更新。
+`settingsPortability.ts` 负责筛选备份项、支持本地剪贴板脱敏配置分享（`shareSettingsSetup`）与校验导入值，`SettingsStore` 写入经确认的改动并处理回滚。
+
+`CompanionViewProvider`（`companionView.ts`）注册可选择启用的侧栏伴侣，仅在视图启用
+且可见时显示已接收的用量和额度数据。`statusBar.ts` 独立控制状态栏悬停快捷操作与
+多供应商概要。快捷操作仅信任明确列入允许列表的命令，动态 Markdown 内容经过转义。
+两个悬停选项和侧栏伴侣均默认关闭。
+
+`multiWindowCoordinator.ts` 以租约协调本地索引和额度任务，自动刷新可以复用其他窗口
+已验证的结果。手动刷新与重新校准仍以当前来源的核验结果为准。保留字段与作用域见
+[本地数据与隐私](LOCAL-DATA.zh-CN.md)。
+
+## 项目成长史
+
+`claudeCodeUsage.showProjectHistory` 和项目行复用工作区路由。单个本地工作区目录直接打开，多根目录先选，无本地目录时按索引选择。命令保留当前全局日期。默认折叠；没有对应表格行时，成长史显示在项目表上方。
+
+`projectHistory/catalog.ts` 在宿主按完整目录、Codex 项目键和 Antigravity 唯一目录摘要建立绑定，名称仅用于显示。扩展提供 Codex 目录键函数，仓库键仅由用户主动关联。项目命令和选择消息须通过当前绑定验证。刷新后校验文档、供应商、活动标签和句柄，项目选择器返回时再次验证。重置时更换面板密钥。
+
+`buildProjectHistory` 按需读取已接受的 Claude 记录、Codex 规范文件的日期分区及 Antigravity 的 UTC 桶。`projectHistorySource` 通过 WeakMap 关联原始索引引用，保留等价 Codex 视图时同步更新。视图、源引用、时区、截止日或选择变化时更新投影。时间线按正用量日期取并集，切换范围不会重算首次出现。供本机时间线复用的 `select(bounds).days` 返回日期、来源、模型及首次标记，`sessionsOn(day, offset)` 返回当日摘要，`visitSessions` 仅供宿主查找精确会话。每页最多 60 个日期、25 个会话，保留全部可验证日期。会话抽屉的成长史入口不请求对话正文。
+
+同步入口遍历 `projectHistorySteps(input)`。主动打开时在批次之间让出扩展宿主，丢弃已失效的快照。可选的 Claude 回调 `onObservation(day, session, timestamp)` 仅在宿主报告已接受并关联会话的观测时刻，单位为 Unix 毫秒。调用方停止迭代时须丢弃自己累积的中间结果。工作线程仅在内存中按记录偏移传递目录变化，目录级缓存提示不能证明归属。缺模型名仍保留活跃日并标为部分记录，缺会话标识则总数不详。
+
+每个来源按会话索引出现过的日期。首次访问某天时排序会话键，翻页按下标读取。每个快照复用最近一个日期范围的投影，定位日期自动切到对应页。摘要变化或项目失效时清除旧抽屉。成长史与分析折叠项共用经校验的状态列表。
 
 ## Provider 数据流
 
@@ -173,14 +349,17 @@ Codex 的「今天」指配置时区中的当前自然日，而不是最近任�
 仍独立展示。未知模型计入 Token 分母但保持未定价，因此定价 coverage 始终可见。Claude 与 Codex 的
 时间序列布局使用对齐的响应式宽度，较密集的图表和表格在各自可键盘聚焦的区域内滚动。
 
-Provider panel 的实时 patch 会保留页面 anchor，以及标签栏、图表、表格、项目矩阵、
+仪表盘仅渲染当前面板，其他标签页使用空的 ARIA 面板。页面结构未变化时，主机直接发送
+当前面板和配额提示。打开空面板时，客户端请求已缓存或新渲染的内容。
+实时更新会保留页面锚点，以及标签栏、图表、表格、项目矩阵、
 热力图、分享区和预览区等有界 scroller 的非零水平位置。匹配只使用本次 patch 期间
 驻留内存的 privacy-safe 结构 key；不会逐帧写入 Webview state，也不会发送给
 Extension Host。Compare 显示的更新时间绑定到稳定的已渲染数据 snapshot，因此
 数据未变化的 refresh 保持 byte-identical，不会替换整份文档。
 用户连续滚动时，Webview 会将 provider panel 的更新合并到 120 ms 的静默间隔，
 并以 500 ms 为最长等待边界；只应用并确认最新修订。队列只驻留内存，既不重读
-源日志，也不逐帧持久化滚动位置。
+源日志，也不逐帧持久化滚动位置。VS Code 可释放隐藏的仪表盘。主机将渲染推迟至
+页面重新可见，重建后的页面从 Webview 状态和主机内存副本恢复显示选项。
 
 `dashboardAutoRefresh` 只控制两家供应商的页面交付，不停止后台收集和状态栏。
 启动时可以交付一次已验证快照；手动、设置和价格更新仍是显式交付入口。暂停期间
@@ -190,13 +369,13 @@ Extension Host。Compare 显示的更新时间绑定到稳定的已渲染数据 
 
 数据面板 HTML 按供应商／页签最多保存一份；Claude 每周用量输入另用单条缓存，
 避免反复遍历未变化记录。
-内容归因另保存一份数据区缓存，不缓存整个「内容」页面，AI 建议和优化器控件仍实时更新；
-沿用数据面板的自然日、设置和来源撤销边界。
+「内容」面板缓存随 AI 建议与优化器状态变化失效，覆盖授权变化和暂缓期限到期。
+内容归因另保存一份数据区缓存。
 今日数值归因另按记录、内容分析、配置自然日／时区及价格身份保存单份缓存；
 跨分钟轮询可更新倒计时 HTML 而不遍历全量历史。午夜、输入或价格变化仍重新计算，
-撤销来源及释放时清除旧引用。整点刷新隐藏面板时，内容周归因仍重新计算一次。
-数据、设置、价格、语言、币种、主题、自然日及额度到期边界
-使缓存失效；今日按分钟过期，隐藏历史按小时过期。释放或替换数据来源会释放旧引用。
+撤销来源及释放时清除旧引用。数据、设置、价格、语言、币种、主题、自然日及额度到期
+边界会使缓存失效。今日按分钟过期，历史数据按小时过期。未激活的面板在打开时重新渲染。
+释放或替换数据来源会释放旧引用。
 Claude 只保留一份按完整结构比较的、包含时间边界的呈现契约，未变化的轮询与聚焦
 交付复用其聚合引用；相同的额度／历史观测也保留对象身份。比较前仍重新计算会话
 到期、工作区范围及自然日范围，不用仅 Token 总量或固定小时键掩盖真实变化。
@@ -231,6 +410,36 @@ client action，Webview 验证十三个 allowlist localStorage key 均已删除�
 
 Claude record 带 Anthropic 的四个 token bucket。扩展对其校验、去重、求和并按模型计价。
 Claude 成本仍是根据费率表的估算，不是发票。
+
+对有可核验价格变动的型号，Claude 用量按记录时间选用内置的历史费率。同一记录的
+金额用于会话、项目、按日和按小时汇总。Sonnet 5.5 直连与 Bedrock 区域内的缓存读价在
+2026-10-07 前按原价计算，从当天起按下调后的价格计算。发布方仅提供日期时，以该日
+UTC 零点作为估算切换边界。用户自定义价格仍优先。API 等价基准继续使用当前参考价，
+成就的冻结价格独立计算。
+
+### 按日期记录的参考费率
+
+金额单位为美元／百万 Token。起始日期包含当天，结束日期不包含当天。结束留空表示
+开放期间；已发布的未来费率从生效日开始。发布方未给出时刻时，日期采用 UTC。
+
+| 模型与后端 | 开始 | 结束 | 输入 | 输出 | 缓存读 | 5 分钟写 | 1 小时写 |
+|---|---|---|---:|---:|---:|---:|---:|
+| Claude Sonnet 5.5 API | 2026-09-28 | 2026-10-07 | 2 | 10 | 0.20 | 2.50 | 4.00 |
+| Claude Sonnet 5.5 API | 2026-10-07 |  | 2 | 10 | 0.10 | 2.50 | 4.00 |
+| Claude Sonnet 5.5 Bedrock 区域内 | 2026-09-28 | 2026-10-07 | 2.20 | 11 | 0.22 | 2.75 | 4.40 |
+| Claude Sonnet 5.5 Bedrock 区域内 | 2026-10-07 |  | 2.20 | 11 | 0.11 | 2.75 | 4.40 |
+| Gemini 4 Argon | 2026-10-13 | 2026-12-01 | 2 | 10 | 0.10 |  |  |
+| Gemini 4 Argon | 2026-12-01 |  | 4 | 20 | 0.20 |  |  |
+| Gemini 4 Carbon | 2026-11-10 | 2026-12-01 | 2 | 10 | 0.10 |  |  |
+| Gemini 4 Carbon | 2026-12-01 |  | 4 | 20 | 0.20 |  |  |
+| Gemini 3.6 Flash | 2026-07-21 | 2027-01-01 | 0.75 | 3.75 | 0.075 |  |  |
+| Gemini 3.6 Flash | 2027-01-01 |  | 1.50 | 7.50 | 0.15 |  |  |
+| Gemini 3.7 Flash | 2026-08-13 | 2027-01-01 | 0.75 | 3.75 | 0.075 |  |  |
+| Gemini 3.7 Flash | 2027-01-01 |  | 1.50 | 7.50 | 0.15 |  |  |
+| Gemini 3.8 Flash | 2026-09-02 | 2027-01-01 | 0.75 | 3.75 | 0.075 |  |  |
+| Gemini 3.8 Flash | 2027-01-01 |  | 1.50 | 7.50 | 0.15 |  |  |
+
+[Anthropic 发布与降价](https://www.anthropic.com/claude-haiku-5-5) · [AWS Bedrock 缓存费率](https://www.repost.aws/articles/ARszIS-NP_SgaZfvPK5eYDAw/find-and-explore-prompt-caching-savings-across-your-amazon-bedrock-estate) · [Google 型号可用日期](https://ai.google.dev/gemini-api/docs/changelog) · [Google Standard 费率](https://ai.google.dev/gemini-api/docs/pricing)
 
 计价诊断在整个 Extension Host 生命周期内保持有界。每个此前未知、符合模型名称格式的
 标签最多提示一次；最多保留 128 个标签，每个不超过 160 个字符，另有一条停止提示的摘要。
@@ -380,7 +589,7 @@ Claude 家族标签仅允许明确的 `global`、`us`、`eu`、`jp`、`apac`、`
 计价别名，也不证明上游路由或可用性。
 
 图鉴按已启用供应商分别统计系列与等级。计数之前，记录加载中、暂不可用、状态已变更及
-已关闭四种状态使用八语明确说明，不显示貌似空图鉴的 `0 / 0`。已启用的 Codex 来源尚未
+已关闭四种状态使用九语明确说明，不显示貌似空图鉴的 `0 / 0`。已启用的 Codex 来源尚未
 核验时，可信 Claude 累计小计显示为 `≥` 下界，未知 Codex 用量不视为精确零。
 稳定系列键负责等级变化后的展开／焦点恢复，
 兼容旧的等级键。全部／待解锁／已获得筛选仅保存本地界面枚举，不调度供应商任务。
@@ -460,8 +669,8 @@ period 游标一致，前缀／时区须符合当前 period 语义，且无 peri
 对账。传入聚合自带见证被剥离；刷新失败后不能沿用见证作为授权。投影先解析全清单
 祖先关系，再选日期，排除冲突分支及后代。可信正向日期分量即使存在未归日余量或
 全局日期边界不完整，仍可作为活跃、模型家族及单周 Token 规则的 `verified-subset`
-下界。子集不能证明完整／零用量历史、四个已结束周的周均值或保留日历峰值；
-双供应商同日规则也保留既有完整证明门。
+下界。子集不能证明完整历史或零用量，也不会更新保留的日历峰值。
+只有能逐日排除全部缺口时，其余完整日期和四周窗口才可用于计算下限。
 
 `codexAchievementMoneyScopes` 获取原始全清单的已核验投影，仅对上述不可变快照复用，
 核对 `sourceRevision`、完整性／
@@ -470,7 +679,7 @@ period 游标一致，前缀／时区须符合当前 period 语义，且无 peri
 周一始自然周正金额仅为下界，覆盖标为部分并附运行期 `scopeLowerBound`；部分范围
 的纯零值／空值仍待补齐。正金额按精确单位判断，即使整数 microUSD 向下取整为零。
 定价覆盖独立于日期／清单覆盖：未知型号仍未定价，溢出金额
-仍不可用。累计及任务范围不变。不新增价格或规则；复用既有八语证据说明，更新文案
+仍不可用。累计及任务范围不变。不新增价格或规则；复用既有九语证据说明，更新文案
 以涵盖无法核验的 Codex 谱系或日期用量。即使身份覆盖完整，存在日期／周金额范围
 下界时页脚也显示该说明。见证／摘要不把原始身份带入渲染、导出或持久索引状态。
 
@@ -481,7 +690,10 @@ Codex 三家族），不改变正式条件、固定项或图鉴可见性。
 
 正向综合日期规则从各供应商独立验证的日期派生有界、运行期的逐规则下界集合。
 另一方不完整时，活跃日、连续活跃、活跃周、单周 Token 峰值及已证明的三家族同日
-仍可显示 `≥`；部分证据的零计数仍未知，双供应商同日与四周平均保留完整证明门。
+仍可显示 `≥`。部分记录中的零计数仍为未知。共同活跃日要求当日记录完整，四周
+均量只统计覆盖完整的窗口。若清单和日期迁移完整，且只缺少孤立子会话的父会话，
+逐一核对其日期与文件总量后，运行时会从共同活跃日中排除这些日期的 Codex 记录，
+并跳过包含这些日期的四周窗口。身份冲突、缺失凭据或用量无法归日时不做此推算。
 此集合不打开综合域提示基线，也不伪造历史授予日期。`normalizeClaudeNativeUsage`
 仅由两个明确、安全的已知 TTL 分项恢复缺失的缓存写入总数，不改源记录；全量和
 紧凑／增量 reducer 共用此逻辑，矛盾或未知 TTL 仍不能成为金额证明。
@@ -687,7 +899,7 @@ Claude 在会话列表 1000 行显示截断前物化全会话计数。Codex Toke
 要求当前清单索引完整，并逐谱系核验规范化证据。身份冲突只排除相关分支及后代，
 不阻断无关谱系的正向证明。筛选与根会话定位采用迭代／记忆化；无效数值、孤立／
 循环／未知角色及不安全求和均不授予。日期选择沿用上述全清单祖先解析及运行期见证
-合同；只有全清单完整性才能证明零值、四周周均及保留峰值。
+合同。零值及保留峰值要求全清单完整，四周均量的下限只采用覆盖完整的窗口。
 UTC 正输出小时在正常解析时同步获取；旧索引使用有界、可保存
 检查点的证明迁移，保留主用量。关闭成就只停止这项额外迁移，不停止普通用量解析。
 宿主另保留一个仅运行期的 SHA-256 成就证明版本：规范化身份、六种 Token 计数、
@@ -833,7 +1045,7 @@ foreground/background worker profile；通用失败路径无法确认模式时�
 相同日期行去重；冲突行撤回金额，仅保留最大观测 Token 下界，不相加重复总量。
 
 金额使用当前每日浮动估算，不用成就固定参考价。Claude 保留当前后端／回退／覆盖价
-估算；Codex 只保留精确已知型号的已定价 Token 子集。无数据、未定价活动、部分定价
+估算；Codex 计入有自定义单价或精确匹配内置单价的 Token。无数据、未定价活动、部分定价
 及真实已定价零值彼此区分；来源覆盖不完整明确标示，已定价小计仅证明下界。
 两者模式分别渲染 Claude／Codex 金额，不计算联合金额。隐藏金额恢复 Token 的颜色、
 标签、标题／提示、元数据及 Markdown；Token 模式不查单价或每日金额／质量 getter。
@@ -858,7 +1070,7 @@ SVG 原字节写入，不重新构建；随后读回同一 URI，逐字节比较
 周期平均消耗，包含其他设备／成员。前六小时显示样本不足；超过三十分钟或重置后
 撤回预测。凭证失效把成功缓存时间清零即立即撤回。既有刷新回调发送绑定文档／供应商
 的最小宿主补丁，暂停自动刷新仍可更新；客户端不乐观重绘预测。不新增请求、定时器、
-历史扫描或持久字段。仪表盘与状态栏提示共用八语 `weeklyQuotaPaceCopy`，简短状态栏及自定义格式不变。
+历史扫描或持久字段。仪表盘与状态栏提示共用九语 `weeklyQuotaPaceCopy`，简短状态栏及自定义格式不变。
 
 图鉴工具列先于展示柜／概览。小／中／大设置图鉴图标为 56／80／112 px，展示柜为
 56／72／96 px，保留字号及点击区域。固定错误位于对应控件附近；控件禁用或消失
@@ -876,7 +1088,7 @@ SVG 原字节写入，不重新构建；随后读回同一 URI，逐字节比较
 紧凑标签。此次展示调整保留控件 ID、状态保存、资格判断及宿主／客户端消息协议。
 早期数据证据仍在调查；此布局调整不证明数据已修复，也不新增运行期／原生验收结论。
 
-待补齐／已过期卡片详情通过 I18n 八语文案说明日期、模型归属、金额及当前来源的要求，
+待补齐／已过期卡片详情通过 I18n 九语文案说明日期、模型归属、金额及当前来源的要求，
 说明旁带信息图标；这是范围要求，不是精确根因分类，不暴露原始来源／错误详情，
 也不赋予新的证据效力。
 
@@ -1133,18 +1345,17 @@ v2.3.0 不推断 20、100 或 200 美元的订阅档位。本地 Codex 日志没
   `UI Test` 汇总以 `if: always()` 运行，仅在全部分片成功时通过；失败、取消或跳过
   任一分片均按失败处理。`Node Tests` 与 `Release Package` 检查名称不变，打包仍依赖
   Node 及汇总 UI 门禁成功。此配置本身不证明某次 CI 运行已通过。
-- 用户可见字符串覆盖 `en`、`de-DE`、`zh-TW`、`zh-CN`、`ja`、`ko`、`pt-BR`、`id`；
-  九份 README（首页加八份语言版）同步。
+- 用户可见字符串覆盖 `en`、`de-DE`、`zh-TW`、`zh-CN`、`ja`、`ko`、`pt-BR`、`id`、`tr`、`fr`；
+  十一份 README（首页加十份语言版）同步。
 - dormant 的 preparation/experiment 模块与仅供评审的 v2.3.1 文档必须保持不可从生产 command graph 到达，并排除出 VSIX。
 - 不手工修改 `package.json` 版本。发布已审阅的 Release Drafter draft 后才创建 tag，
   publish workflow 再从 tag 写入包版本。
 - 通过合并贡献者原 PR，或经授权先修改该 PR 分支再合并，保留贡献归属。
 
-## 尚未发布的可视化集成
+## 可视化集成
 
-本节描述当前集成，不代表已发布版本或原生验收。变更在原供应商面板与分享流程内完成，
-不新增应用外壳、来源扫描器、认证通路、后台采集或发布动作。既有另行启用的额度采集及
-明确分享／网络同意边界不变。
+供应商面板与分享工作台沿用现有本地来源读取逻辑、额度查询选项，以及要求用户明确
+同意的分享边界。
 
 `achievementAdornment.ts` 为原成就插画提供统一的有界方框几何；`achievementIcons.ts`
 与 `achievementShare.ts` 在图鉴、展示柜、下一目标、历史／分享缩略图及实际 SVG 导出
@@ -1191,3 +1402,14 @@ null，与已核验零值区分；不完整周期保留小计覆盖状态。来�
 rule-version-1 记录保留原日期／来源及固定项，在详情、选择与 SVG 分享中标注为保留的
 旧规则奖项，不改写成已满足新规则的证明；新授奖使用版本3。现有记录清除和来源所有权
 不变，不新增成就存储或来源扫描。这是实现契约，不代表迁移已通过原生或发布验收。
+
+## Antigravity (Beta) 供应商架构
+
+- `src/providers/antigravity/`：
+  - `antigravityDiscovery.ts`：目录发现（`~/.gemini/antigravity/brain`、`~/.gemini/antigravity-cli/brain` 或 `antigravity.dataDirectory`）、符号链接越界拦截与 HMAC 匿名化 manifest 键。
+  - `antigravityProjects.ts` 在默认配置下限量读取本地登记目录。`antigravityProjectMatch.ts` 在后台线程中按结构化文件操作匹配最深的登记目录。每个会话只匹配到一个目录时才推定项目，追加记录保留冲突状态。步骤修订或目录表版本变化时，按预算重新解析。供应商在缓存加载、跨窗口复用和刷新时按当前摘要解析显示名。
+  - `antigravityParser.ts` / `antigravitySchema.ts`：有界逐行 JSONL 解析，将 `input_tokens` 校正为未命中缓存的新增输入（`inputTotal = input_tokens + cache_read_tokens`），按 `(conversation, step_index)` 去重，诚实标记无模型 `CHECKPOINT` 与 `ERROR` 步 token，并识别 `root` / `subagent` 角色。
+  - `antigravityIndex.ts` / `antigravityIndexStorage.ts`：逐文件增量聚合索引（热刷新 0 次正文读取、字节尾追加并在遇到 `step_index` 修订时回退单文件重扫、原子落盘）。
+  - `antigravityIndexWorker.ts` / `antigravityIndexClient.ts`：基于 `worker_threads` 的后台/前台索引隔离、取消与进度上报。每批达到文件数或字节数上限时，工作线程让出执行权，再沿用同一份清单继续处理，最后统一保存结果。读取失败时索引仍标记为不完整。校准成就时仅刷新本地索引，不调用 `agy`，也不替换上次的额度记录。
+  - `antigravityUsage.ts` / `antigravityProvider.ts`：配置时区下的 `today` / `last30Days` / `allTime` / 内存 `Month -> Day` 切片 / `sessions` / 按文件区分会话的推定与未归属项目投影，严格遵循 `getStrictModelPricing`（含 2026-12-18 Google Standard 费率下的 `gemini-helium` 及其 `low`/`medium`/`high`/`xhigh` 档位变体，配套 `api-reference-2026-12-google-v1`）与可选 `customModelPricing`。
+- `src/antigravityStatus.ts`：Antigravity 状态栏用量与可选 `agy` 配额窗口格式化器。

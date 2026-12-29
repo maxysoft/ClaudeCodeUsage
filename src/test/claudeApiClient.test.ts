@@ -450,3 +450,38 @@ test('the shared-quota identity read forwards its abort signal to the credential
   assert.ok(await client.currentQuotaIdentitySignal(controller.signal));
   assert.equal(seen, controller.signal);
 });
+
+test('credential status names the source and last error without exposing a secret', async () => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ccu-claude-profile-status-'));
+  tempRoots.push(profile);
+  const write = (expiresAt: number) => fs.writeFileSync(path.join(profile, '.credentials.json'), JSON.stringify({
+    claudeAiOauth: { accessToken: 'synthetic-access', refreshToken: 'synthetic-refresh', expiresAt },
+  }));
+  const client = new ClaudeApiClient(null, profile) as any;
+  let status = 200;
+  client.callUsageApi = async () => ({ status, body: '{}' });
+  const summary = () => {
+    const value = client.getCredentialStatus();
+    assert.doesNotMatch(JSON.stringify(value), /synthetic/);
+    return [value.source, value.hasToken, value.lastError];
+  };
+  assert.deepEqual(summary(), ['none', false, 'none']);
+  await client.fetchUsageLimits();
+  assert.deepEqual(summary(), ['none', false, 'auth-error'], 'missing file');
+  write(0);
+  await client.fetchUsageLimits();
+  assert.deepEqual(summary(), ['file', true, 'auth-error'], 'expired token');
+  write(Date.now() + 3_600_000);
+  await client.fetchUsageLimits();
+  assert.deepEqual(summary(), ['file', true, 'none']);
+  assert.ok(client.getCredentialStatus().lastFetchAt > 0);
+  status = 401;
+  await client.fetchUsageLimits();
+  assert.deepEqual(summary(), ['file', true, 'auth-error']);
+  status = 500;
+  await client.fetchUsageLimits();
+  assert.deepEqual(summary(), ['file', true, 'network-error']);
+  status = 429;
+  await client.fetchUsageLimits();
+  assert.deepEqual(summary(), ['file', true, 'rate-limited']);
+});

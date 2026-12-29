@@ -11,6 +11,7 @@ import {
   unlink,
 } from 'node:fs/promises';
 import * as path from 'node:path';
+import { sweepOrphanedStorageArtifacts } from '../../storageCleanup';
 
 const DEFAULT_RETRY_DELAY_MS = 50;
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -306,6 +307,8 @@ export async function acquireCodexIndexLease(
   const isProcessAlive = options.isProcessAlive ?? processIsAlive;
   const startedAt = now();
   await mkdir(path.dirname(indexPath), { recursive: true });
+  void sweepOrphanedStorageArtifacts(path.dirname(indexPath)).catch(() => undefined);
+  let transientEnoentRetries = 0;
   let windowsPublishRetries = 0;
 
   while (true) {
@@ -321,6 +324,7 @@ export async function acquireCodexIndexLease(
     const pendingOwnerPath = path.join(pendingPath, owner.token);
     let ownerHandle: Awaited<ReturnType<typeof open>> | undefined;
     let acquired = false;
+    let waitForRelease = false;
     try {
       // Build a complete, non-empty lease directory before publishing it.
       // rename() then exposes the directory atomically, so no contender can
@@ -392,6 +396,13 @@ export async function acquireCodexIndexLease(
         if (isPublishConflict(error)) {
           continue;
         }
+        // Under heavy cross-window contention or concurrent directory cleanup,
+        // rename() can transiently report ENOENT even though no lease exists.
+        if (isErrorCode(error, 'ENOENT') && transientEnoentRetries < 3) {
+          transientEnoentRetries += 1;
+          await mkdir(path.dirname(indexPath), { recursive: true });
+          continue;
+        }
         // Windows reports the same race as a permission error.
         if (
           process.platform === 'win32' && windowsPublishRetries < 5 &&
@@ -409,11 +420,33 @@ export async function acquireCodexIndexLease(
       if (now() - startedAt >= timeoutMs) {
         throw new CodexIndexLeaseBusyError();
       }
-      await sleep(retryDelayMs);
+      waitForRelease = true;
     } finally {
       if (!acquired) {
         await rm(pendingPath, { recursive: true, force: true })
           .catch(() => undefined);
+      }
+    }
+    if (waitForRelease) {
+      // Poll the live holder without recreating and fsyncing a pending dir on
+      // every retry; atomic rename() remains the sole mutual-exclusion gate.
+      while (true) {
+        await sleep(retryDelayMs);
+        if (shouldCancel()) {
+          throw new CodexIndexLeaseCancelledError();
+        }
+        const stillHeld = await observeLease(
+          lockPath,
+          now(),
+          staleMs,
+          isProcessAlive,
+        );
+        if (!stillHeld || (await reapObservedLease(lockPath, stillHeld))) {
+          break;
+        }
+        if (now() - startedAt >= timeoutMs) {
+          throw new CodexIndexLeaseBusyError();
+        }
       }
     }
   }

@@ -5,9 +5,8 @@ only bounded derived state needed for fast refresh and reset-aware estimates,
 and never treats API-equivalent cost as a bill.
 
 This page is the current inventory and versioned data-contract supplement for
-version 2.5.0, combining achievements and compressed-log
-compatibility. The
-historical v2.3.1 field-level baseline is in
+version 2.6.2. It covers persisted usage indexes, dashboard state, sharing,
+quota history, and achievements. The historical v2.3.1 field-level baseline is in
 [`docs/superpowers/specs/2026-09-02-v2.3.1-local-data-contract.md`](docs/superpowers/specs/2026-09-02-v2.3.1-local-data-contract.md).
 The later compression, sharing, quota-pace and achievement sections here govern their added
 runtime/persistent fields and exact clearing rules, including the canonical v2
@@ -18,7 +17,7 @@ credential, account-separation or explicit-network-consent restrictions.
 
 | Data class | Source | What is retained by the extension | Retention and clearing | Remote interaction |
 |---|---|---|---|---|
-| Claude usage records | Claude Code's local `projects/**/*.jsonl` | Runtime usage records and an in-memory per-file index; bounded prompt samples only when content analysis is enabled | Released on window reload/exit. Data controls never touch source logs; the separately opt-in Session Actions feature may move one exactly confirmed log to the OS trash (recoverable) | None unless the user separately previews and sends an advice request |
+| Claude usage records | Claude Code's local `projects/**/*.jsonl` | Runtime usage records plus a bounded disk-persisted P1c incremental index (`claude-index-v1-<hmac>.json` keyed by anonymous HMAC file IDs under `ccu.claude.machineSalt`: byte offsets, numeric tokens including exact thinking/effort/5m-vs-1h cache splits, `cost-state` durations/line deltas, compaction counts, skill/plugin/agent tags, git branch names, and message, request and entry ids — zero raw paths, titles, or prompt bodies persisted); bounded prompt samples in memory only when content analysis is enabled | Until rebuild (`rebuild-claude-index`), explicit clear, schema replacement, or host removal; runtime prompt samples release on reload/exit. Data controls never touch source logs | None unless the user separately previews and sends an advice request |
 | Codex usage records | `.jsonl` and `.jsonl.zst` regular files recursively under `$CODEX_HOME/sessions` and `$CODEX_HOME/archived_sessions` | A schema-3 incremental index of pseudonymous file keys, decoded offsets, numeric usage, dates, model/effort, sanitized structural aggregates, and optional compressed-source fingerprints/EOF marker | Until rebuild, explicit clear, schema replacement, or host removal | None |
 | Codex titles | Exactly `$CODEX_HOME/session_index.jsonl` | `id → thread_name` is streamed for runtime display; titles are not written to the index | Runtime only | None |
 | Quota observations | Claude's official quota response or structured Codex rate-limit events | Provider, machine-local anonymous account epoch, observed/reset time, period, used/remaining fraction, anonymous window identity, source, confidence, and quality flags; separately, an account-neutral list of at most 16 Claude scope names (the model or surface a scoped cap applies to), used only to name a cap shown from another window's observation after it matches the stored window identity | At most 180 days and 512 observations per provider/account/period after boundary-preserving compaction; clear separately or with all derived data. Any clear covering Claude also removes the scope-name list | Claude quota lookup contacts Anthropic when enabled; an expired Claude token is never refreshed or written; the quota stays unavailable until Claude Code refreshes it. Codex quota evidence is local |
@@ -31,6 +30,127 @@ credential, account-separation or explicit-network-consent restrictions.
 | Advice API key | User-provided secret | Secret value in VS Code SecretStorage only | Until the key or all derived data is cleared | Used only as the authorization credential for the explicitly configured endpoint |
 | OpenRouter credit observations | The user's own OpenRouter account, read with their key | `{observedAt, totalCredits, totalUsage}` snapshots this extension recorded itself; at most 400 points, identical consecutive readings dropped | Until all derived data is cleared | `GET https://openrouter.ai/api/v1/credits` only, and only while the feature is enabled and a key is stored |
 | OpenRouter API key | User-provided secret | Secret value in VS Code SecretStorage only | Until all derived data is cleared | Used only as the authorization credential for `openrouter.ai` |
+
+## Project history
+
+Open history from a project row or the VS Code command. The timeline and summary use local indexes without Git, a network request, a conversation body or a new log scan. The native picker can show local paths to distinguish matching names. Claude activity requires the directory observed on the individual usage row. The worker passes changes of directory and gaps at exact record offsets in memory. The disk index does not store the new observations. A folder hint on a restored prefix is insufficient even after new records are appended. The history can therefore omit earlier days after restart until those rows are indexed again. Codex uses its indexed project identity, which can span checkouts. Select a separately keyed Codex repository in the panel and return to automatic matching to clear that association. Antigravity shows inferred activity only for a unique directory match.
+
+The first and latest dates reflect retained usage. Active days count distinct dates in the selected time zone and range. Missing dates, incomplete indexes and time buckets crossing local midnight can limit coverage. Gaps do not establish inactivity. Source changes, deletion or reindexing can move the earliest date. A session summary shows models and input/output counts for the project and day, with date span and active days limited to the selected range. Input accounting follows each provider. Missing model labels keep valid usage visible. When session identifiers are missing, the total is unknown and only linked sessions can be opened. Usage cannot establish work time or code authorship.
+
+Additional view state holds only panel-scoped project handles, an optional Codex association, the day, expansion mode and page positions. Short session labels work across dates in the same dashboard and expire when it closes. Collapse history to clear the selection. Closing or resetting the dashboard releases temporary history data. No new on-disk database or source-log writes are needed.
+
+## Native project timeline
+
+**Toggle Project AI Activity in Timeline** is off by default. Run the command
+again to turn it off. The choice lasts only for this window’s extension host
+and resets on reload. The extension uses indexed local activity without
+rereading logs, requesting conversation bodies or making network calls for
+this view. It adds no persistent timeline store.
+
+- Claude requires the working directory observed on the usage record itself.
+  The local worker passes this evidence in memory only. A shared directory hint
+  restored from a checkpoint cannot establish it, so older activity can disappear
+  after a restart.
+- Codex requires a project key derived from the exact working directory.
+  A repository key shared across checkouts cannot identify a particular root.
+- Antigravity uses only existing inferred project matches and labels them as
+  inferred. A day bucket can contribute to a row when another observation
+  supplies a real time for that checkout and day.
+
+Only matching local workspace roots appear. Activity is never attributed to
+files, non-root folders, lines or Git commits. The date uses the
+configured time zone, including daylight-saving changes. The time represents
+one recorded activity that day. Incomplete coverage is marked, and an absent
+day does not establish zero usage.
+
+[Timeline actions from other extensions](https://code.visualstudio.com/api/extension-guides/timeline)
+can receive a read-only copy of an item without its command. Visible data
+includes the root number, date, recorded time, zone, providers, indexed session count and coverage.
+VS Code can pass the selected resource URI separately. The extension embeds no
+paths, project keys, raw session IDs or titles in its items or command arguments.
+Selecting a day lists providers, session numbers, recorded times and sanitized
+model names in a native picker. Press Enter for that session’s input and output
+tokens on the selected day. Claude input excludes cache. Unavailable models,
+times and counts stay unavailable. Records without a session ID do not increase
+the session count. Back restores the page, filter and selection. Closing the
+picker releases the local selection and filter. Source, workspace or time-zone
+changes, data resets and disabling the feature invalidate previous links.
+
+A single root might show `AI 2026-12-12 ×6 Cl+Cx`. Multiple roots use their
+workspace number. `×6` counts six listable sessions. `Cl`, `Cx` and `Ag~`
+mean Claude, Codex and Antigravity with inferred project attribution. An
+asterisk indicates partial indexing. Hover or use a screen reader for details.
+
+## Usage reports, budgets and settings backups (2.6.0)
+
+CSV and JSON reports use indexed data for the selected provider and dates. Session and
+project exports cover all indexed rows in the selected range across Claude, Codex, and
+Antigravity without dashboard display limits. Session search
+and table filters only affect the on-screen list. Session numbers
+are local to each file. Titles, raw session IDs, prompts and replies are omitted.
+Session reports retain bounded qualified Codex model aliases (such as `gateway/team:model`)
+while still rejecting paths, URLs, and arbitrary free text.
+Review project basenames, model identifiers, activity times, usage and estimates before
+sharing. Codex daily reports record `threads` and leave the message count blank.
+In Compare, `partial` marks incomplete index coverage. It does not certify pricing
+coverage. Costs and per-session averages stay provider-specific. Unavailable totals
+use empty CSV cells or JSON `null`.
+
+Daily and monthly budgets use available estimates from enabled providers in the
+configured time zone, independent of dashboard date filters. Quota and budget
+notifications default off. Fired thresholds live in this extension host's memory.
+Budgets do not limit actual usage.
+
+Settings backups can include budgets. They exclude free text such as custom model
+prices and status bar templates, credentials, personal context, paths and permissions
+for quota lookups and session actions. Imports validate the JSON file (up to 64 KiB),
+skip ineligible preferences and require confirmation before writing.
+Failed writes trigger a rollback attempt.
+Check settings if storage remains unavailable. Reports and backups go to the location
+you select. The extension does not upload them or remove them when clearing local data.
+
+## Claude index, dashboard restore, and session drawer (2.6.0)
+
+Claude stores a rebuildable schema-1 checkpoint in VS Code extension global
+storage as `claude-index-v1-<hmac>.json` (gzip-compressed, with backward-compatible
+reading of earlier uncompressed checkpoints) and appends incremental file updates
+to a sibling `claude-index-v1-<hmac>.json.delta` NDJSON log before compacting
+back into the base checkpoint. The filename binds the resolved source
+directory to a machine-local salt. Within the checkpoint and delta log, per-file HMAC keys
+identify source contributions. The serializer retains filesystem fingerprints,
+byte offsets, numeric usage and timing, structural analysis, and selected
+sanitized labels such as model and branch names. Prompt markers retain offsets,
+timestamps, and optional branch labels. Raw file paths, working directories,
+conversation titles, and prompt and response bodies stay out of both files.
+Archived logs older than 35 days omit analysis UUID arrays when their events
+are outside the active analysis window. Live appends update in memory and
+checkpoint incrementally at most once per 30 seconds, with a final flush on host shutdown.
+The Worker checks the checkpoint against the live source manifest and analysis
+configuration before reuse, and terminates after 15 seconds of idle time. Rebuild and Clear All operate on extension-owned
+derived data (including sibling `.json.delta` and interrupted `.tmp-*` files) and leave the provider logs in place.
+
+The host's in-memory `uiStateMirror` accepts the current provider and tab,
+a validated global date range, the Workspaces subview, constrained session
+filter and sort values, selected chart metrics, bounded scroll positions,
+and known disclosure identifiers. Session drill-down restores a civil date
+and opaque keys for model, project, and branch. The mirror does not accept
+raw project paths, display labels, keyword searches, or conversation text.
+VS Code Webview state also stores the validated drill-down selections for
+restoration. The host releases its mirror when the dashboard is disposed.
+
+Opening a Claude session drawer reads up to 16 MiB from the tail of the
+selected local conversation on demand. The host returns bounded turns to the active dashboard document and
+request. Transcript text, search text, and matches are held in memory. Closing
+the drawer clears the displayed turns and search, and no transcript body is
+written to Webview state or extension storage. Codex and Antigravity drawers
+show local usage and structural telemetry.
+
+Windows coordinate automatic refreshes through local index and quota leases.
+A peer can adopt a recent verified index checkpoint from the same source or
+an eligible quota observation from the matched account and window. Index
+checkpoint writes use atomic replacement. Manual refresh and recalibration
+retain their authoritative source checks. This coordination is per local
+storage and source or account scope and adds no remote synchronization.
 
 ## Compressed Codex sources (2.5.0)
 
@@ -78,23 +198,23 @@ See [architecture](ARCHITECTURE.md) for the implementation boundary.
 
 ## What is never cached
 
-Long-term and weekly monetary ranks add only public catalog IDs to the existing envelope: at most 178
+Long-term and weekly monetary ranks add only public catalog IDs to the existing envelope: at most 254
 current records within the unchanged 64 KiB total cap, including auxiliary evidence
 and retained old-rule records. No usage/cost value or source identity is stored per rank.
 Old 144-record v2 envelopes and pins retain provenance;
 new IDs cannot be accepted in v1 or inferred from an old rank. Downgrade readers
 may fail closed without overwriting unknown current records.
 
-The two weekly API-equivalent series each have five levels: Bronze $100, Silver
-$500, Gold $2,500, Platinum $10,000 and Legendary $25,000. Only the last two ranks
-per provider are new; old IDs, thresholds and saved provenance are unchanged.
-The catalog now has 24 monetary conditions within 178 rules and 50 themes. Weekly
-evidence in the released baseline used a completed Monday-start week; the unreleased
+The three weekly API-equivalent series each have five levels: Bronze $100, Silver
+$500, Gold $2,500, Platinum $10,000 and Legendary $25,000. Current catalog totals are
+36 monetary conditions within 254 rules and 68 display themes (covering Claude, Codex, Antigravity,
+combined cross-provider activity, and extension exploration). Weekly
+evidence in the released baseline used a completed Monday-start week; the
 rule-version-3 migration below uses closed rolling seven-day windows in the configured
 timezone with the same frozen reference-price basis. No live weekly receipt, extra
-usage history or storage schema is introduced. The four new IDs are rejected by
+usage history or storage schema is introduced. New IDs are rejected by
 legacy-envelope parsing; a pre-expansion reader fails closed without rewriting
-or clearing either envelope. The reported maximum-envelope fixture is 37,374 bytes
+or clearing either envelope. The reported maximum-envelope fixture is 51,915 bytes
 against the unchanged 65,536-byte cap; this is synthetic validation, not native acceptance.
 
 The compact achievement overview adds no stored fields or source reads. A bounded
@@ -161,6 +281,137 @@ Converted estimates carry `≈`; provider-native money such as actual usage
 credits remains in its reported currency. The snapshot derives currency-per-USD
 values from the [ECB euro reference rates](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html).
 
+## Settings transfers
+
+The dashboard uses local file pickers to export and import JSON preferences.
+Version 1 includes visible boolean, bounded numeric, and enumerated selections.
+It excludes credentials, custom paths, URLs, custom pricing text, free text,
+usage records, derived data, and consent records. Exports create a new local
+JSON file. Imports validate the complete file (up to 64 KiB) and ask for
+confirmation before replacing listed preferences. Preferences omitted from
+the file keep their current values. File contents stay local.
+
+**Share setup** in Settings copies a local Markdown snippet containing store/repository
+links (VS Code Marketplace, Open VSX, GitHub) and the same sanitized version-1 portable
+preferences JSON to the clipboard. It excludes credentials, custom paths, URLs, custom
+pricing text, free text, usage records, derived data, and machine-local permission
+toggles. Copying is local-only with no network request or upload, and clearing extension
+data leaves the clipboard unchanged.
+
+## Release Recap and Credits
+
+This command (`claudeCodeUsage.releaseRecap`) reads Git metadata only
+after you select a repository root in a trusted local workspace. Git must
+support `--no-lazy-fetch`. The extension checks the root and shallow status,
+reads local tags and their target types, object IDs and times, then compares
+your two choices using reachability and committer times. It never requests
+commit messages, diffs or author details, fetches objects, checks out a ref
+or changes Git state. The recap keeps this metadata in memory only.
+Choose other tags from the project picker or the credits to keep the selected
+repository and clear any public aliases. A range with no full day skips
+project selection and activity processing.
+
+AI activity comes from existing project indexes without rereading log files.
+When prompted, check the project match or skip it. In the configured time zone, activity
+starts at the first tag time and stops just before the second. Only fully
+covered calendar days count. Midnight on February 4 to midnight on February 5
+includes February 4. Starting at noon instead leaves no full day. If a longer
+interval has records only on partial days, the recap says so.
+A day with both Claude and Codex activity counts
+once for the project and once for each tool. Claude and Antigravity project
+matches are marked inferred. Each Claude record must have its own observed working directory.
+A restored folder hint alone cannot add a day. The in-memory index keeps a
+separate lookup only for working directories outside their display group.
+It is discarded with the index and adds no field to disk or exports.
+Gaps in the index leave activity unknown. These records cannot
+identify who wrote a commit or measure a tool's contribution.
+
+The credits and sharing preview keep separate reading positions within the panel.
+Returning to the credits leaves playback paused. Reselecting moved tags clears
+the earlier aliases and approval.
+
+The sharing preview starts anonymous. It includes available counts, observed
+tool names and relevant caveats. You can supply public aliases for the project,
+tags and acknowledgments. Use aliases for both tags or leave both blank.
+Leave other optional fields blank to hide them. The export does not
+copy local names, raw tags, paths, email addresses, object or session IDs,
+prompts or exact timestamps from source data.
+
+Check the preview before copying Markdown for a GitHub Release or saving a
+static SVG card. Use a new local filename. Existing files are never replaced.
+Changes to the selected tags, project evidence shown, language or time zone
+invalidate the preview. Neither action signs in or uploads anything. The extension
+keeps no recap history or saved aliases. Clearing extension data leaves your
+clipboard and exported files alone.
+
+## Annual Review
+
+The review uses existing local daily aggregates and already-indexed summary counts.
+It adds no log or conversation reads, credential lookups, network requests, or
+persistent usage history. Each date with positive token usage counts once across
+tools. Same-day use cannot establish concurrency. Gaps stay unknown. Codex thread
+totals count distinct threads across the selected year rather than summing daily
+thread counts.
+
+The private review can show model families and the cutoff date. Open a recorded
+month to see active dates and the number of tools observed each day. Webview state
+keeps the year, story, month, focus, scroll position, and non-sensitive card preview
+selections (`theme`, `layout`, and card toggles, excluding the anonymous peak-months
+opt-in) so you can return to the same place after an update. Closing or resetting the
+review clears this selection. Changing the data source closes the old review. There
+are no new `localStorage` or `globalState` keys.
+
+A refresh keeps your chosen year even if the index temporarily lacks that year.
+Without a verified active day, export is unavailable. During a rebuild, missing
+records remain unconfirmed. Only a complete index can confirm that previously
+shown activity is gone.
+
+The export preview offers **3 visual themes** (*Obsidian Telemetry*, *Editorial
+Paper*, *Aurora Bento*) and **4 layouts** with distinct data boundaries:
+
+- **Full Profile (`portrait`, default)** — non-anonymous shareable summary. By
+  default (controlled by card toggles) it can include processed tokens, cache hit
+  rate and token mix, API-equivalent estimate in the chosen display currency
+  (labelled as a local estimate, not a bill), provider names and split, allowlisted
+  known model/family labels, active days and months, longest streak, peak day
+  (month and day) and peak months, weekday cadence, distinct session/thread counts,
+  Codex reasoning effort and subagent/tool signals, unlocked milestone count, and
+  optional footer attribution.
+- **Engineering (`engineering`)** — keeps the rich technical profile while hiding
+  all monetary spend and API-equivalent amounts.
+- **GitHub Banner (`github`)** — 16:9 landscape layout with a 52-week mini daily
+  activity heatmap, provider scorecard, and toggled metrics (can include or hide
+  estimates and details).
+- **Anonymous (`anonymous`)** — enforces a strict anonymous allowlist. By default
+  it includes only the year, whether it runs through today, coverage, counts of
+  active days, active months and tools, and the number of days with multiple tools
+  if known. With a complete local index and at least two active months, you can
+  check a box to include the names of all months tied for the most active days for
+  that preview only (names only, without per-month counts or dates; leaving the
+  preview, changing years, refreshing, or resetting clears the choice). The strict
+  anonymous card omits provider and model names, exact dates and times, time zone,
+  token totals, and monetary amounts.
+
+All four layouts strictly omit raw prompts and replies, project, repository, and
+branch names, file paths, usernames, account identifiers, raw session IDs, thread
+titles, and unallowlisted custom/proxy model strings.
+
+Exports are strictly local and never uploaded or published:
+
+- **SVG** saves the host-owned accepted preview bytes to a local `.svg` file and
+  verifies the saved file by reading it back.
+- **PNG** rasterizes the accepted preview locally at 2× resolution; saving validates
+  the PNG header and 16 MiB cap on the host, writes a local `.png` file, and
+  verifies by byte-for-byte readback. **Copy PNG** copies locally to the clipboard.
+- **Copy Markdown** copies a local README snippet matching the active layout and
+  toggles: non-anonymous layouts can include summary metrics (processed tokens,
+  active days, cache hit rate, optional records, and—except Engineering—optional
+  API-equivalent estimate), while Anonymous mode restricts the card and Markdown
+  to anonymous-safe fields without spend, models, or exact dates.
+
+Saved files and clipboard contents stay where you put them even after you clear
+the extension's data.
+
 ## Sharing workspace and exports
 
 The preview-first sharing workspace reuses materialized provider aggregates; it
@@ -210,8 +461,8 @@ authentication, profile, avatar, or name data.
 The heatmap defaults to Tokens and allowlists Claude/Codex/Both plus
 Tokens/API-equivalent amount. Amounts require an explicit choice and reuse current
 floating daily estimates, not the fixed USD pricebooks used for achievements.
-Claude estimates retain current backend/fallback/override semantics; Codex prices
-exact known models only. Missing/unpriced/partial/true-zero days remain distinct;
+Claude estimates retain current backend/fallback/override semantics. Codex uses
+configured custom rates or exact built-in rates. Missing/unpriced/partial/true-zero days remain distinct;
 incomplete data or pricing is labelled, and a priced subset proves a lower bound.
 Both renders independent monetary panels and never sums provider amounts.
 The read-only projector selects at most 366 dates from existing daily arrays;
@@ -226,7 +477,9 @@ source or pending repricing cannot export a previous amount preview. Export chec
 before and after the save dialog, including the current visible/ready document,
 then writes the immutable accepted SVG bytes. It reads the same destination URI back,
 compares exact bytes and rechecks acceptance; a read failure, mismatch or retired
-receipt is not reported as a successful export. Markdown copying also requires current acceptance.
+receipt is not reported as a successful export. Local **PNG** export follows the same
+acceptance and readback checks after validating the locally rasterized PNG header and
+16 MiB size cap, without network access. Markdown copying also requires current acceptance.
 
 Reset Sharing Preferences clears exactly thirteen browser keys: `ccu.sharing.template`,
 `ccu.sharing.achievementBadges`, `ccu.sharing.shareCardDraft`, and the ten
@@ -480,7 +733,7 @@ replacement, reset, disable or panel close releases the retained artifact.
 The extension-owned ledger contains only the following validated fields:
 
 - `globalStorage/achievements-v2.json`: the canonical award envelope, at most
-  64 KiB and one current record for each of 178 public rule IDs. Fields are schema/catalog/rule
+  64 KiB and one current record for each of 254 public rule IDs. Fields are schema/catalog/rule
   version, monotonic clear generation/record sequence, four reason enums
   (`existing`, `history`, `usage`, `activity`), unread boolean, optional first-record
   calendar day and timezone, at most six ordered public series pins, automatic/manual
@@ -491,11 +744,9 @@ The extension-owned ledger contains only the following validated fields:
   At most 48 old-rule records retain saved awards from the 21 changed model/team/
   effort/rainbow conditions without authorizing new rules; unknown dates stay unknown.
   Money records may retain a public frozen-reference pricebook version, never
-  personal amounts. Reads accept the provider's current books plus the three
-  explicitly published v1 labels in `achievementReferenceBooks.ts`: Claude's
-  `api-reference-2026-10-anthropic-v1` and
-  `api-reference-2026-10-aws-bedrock-in-region-v1`, and Codex's
-  `api-reference-2026-10-openai-v1`. Changing the current book does not relabel
+  personal amounts. Reads accept the provider's current books and the versions
+  explicitly listed for that provider in `achievementReferenceBooks.ts`,
+  including the October and November 2026 Codex books and the November 2026 Google book. Changing the current book does not relabel
   saved records; new `append` and `recordUsage` drafts require a current provider
   book. Historical readability does not authorize a new grant. This registry
   adds no prices, IDs, storage fields or schema and does not admit future books
@@ -580,9 +831,21 @@ is independent of fixed pricing aliases. Claude admits only explicit `global`,
 named-family labels without fixed rates remain unpriced. This adds no pricing
 coverage or proof of upstream model identity.
 
-Numeric evaluation reuses materialized indexes. Six API-equivalent achievement
-themes use fixed versioned USD reference prices
-(`api-reference-2026-10-{backend}-v1`, dated 2026-10-09), exact known models and
+The Codex reference dated 2026-12-13 (`api-reference-2026-12-openai-v1`) adds
+`gpt-6.3-astra` and `openai/gpt-6.3-astra` for monetary achievements and effort
+statistics. Per million tokens, the standard short-context rates are USD 8 for
+uncached input, USD 0.40 for cached input and USD 40 for output. [OpenAI model pricing](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+
+The Google reference dated 2026-12-18 (`api-reference-2026-12-google-v1`) adds
+`gemini-helium` and `google/gemini-helium` (alongside its `low`, `medium`, `high`,
+and `xhigh` reasoning-effort variants in Antigravity API-equivalent estimates) for
+Antigravity monetary achievements while retaining previously earned awards under
+`api-reference-2026-11-google-v1`. Per million tokens, Google Standard rates are
+USD 1.50 for fresh input, USD 7.50 for output, and USD 0.075 for cache read.
+[Google AI Studio pricing](https://aistudio.google.com/docs/pricing#gemini-helium)
+
+Numeric evaluation reuses materialized indexes. API-equivalent achievement
+themes use fixed versioned USD reference prices, exact known models and
 complete component rates (including known Claude
 cache-write TTL). They cover cumulative priced subtotals, closed rolling-seven-day
 peaks under the unreleased migration below, and one Claude session/verified Codex task tree.
@@ -624,7 +887,12 @@ unknown, not six zero rows. No new effort preference, rule, storage or log read 
 Once the verified current manifest is fully indexed, positive Codex milestones
 may use independently verified lineages, excluding conflicting branches and
 descendants. Sound witnessed dates support activity/family/weekly Token lower
-bounds; partial history cannot prove zero, a four-week mean or a retained peak.
+bounds. When the only gap is an isolated child session with a missing parent
+and all its usage reconciles to verified dates, those dates are excluded from
+Codex shared-day counts and any four-week windows that include them are skipped.
+Only fully covered days and windows can contribute to these lower bounds.
+Unlocated gaps still block these calculations. Partial history cannot prove
+zero or update the retained four-week peak.
 Weekly money revalidates the full-census revision and day vectors, then requires
 exact billable/model date equality in each selected fully dated file. Only positive
 amounts support a partial-scope lower bound; partial zero-only/empty remains pending.
@@ -659,7 +927,7 @@ and accept a local preview before export; no automatic export, sign-in or upload
 
 ## Clear and migration behavior
 
-Separate Command Palette actions rebuild the Codex derived index, clear quota
+Separate Command Palette actions rebuild the Claude or Codex derived index, clear quota
 history, clear advice data, reset UI or sharing preferences, and remove the BYOK
 secret. “Clear all extension-derived data” first lists its targets. The
 dashboard Settings tab also shows the local data inventory and the same
@@ -678,6 +946,13 @@ does not by itself prove that its persistent writes are isolated.
 When switching timezone with no target checkpoint, a complete, proven same-source
 checkpoint may be reused read-only; date/hour buckets migrate without restarting
 primary history. Optional reads have a shared 256 MiB / 16-candidate limit.
+
+Codex model labels may include bounded namespace segments separated by `/` or
+`:`. Explicit filesystem paths, URLs, and identity-shaped segments are rejected.
+Older parser checkpoints trigger a one-time, resumable rescan from local logs to
+restore these model labels. Coverage reports the rebuilt subtotal during the rescan.
+Custom dashboard rates (`customModelPricing`) apply to dashboard API-equivalent
+estimates and do not expand frozen achievement reference pricebooks.
 
 Clearing all quota history atomically replaces the quota store with one valid
 empty schema-2 document and removes only its exact quarantine/interrupted-write
@@ -782,6 +1057,14 @@ lookup, background collection or publication path. The two shared STATE flags
 the existing settings reset/clear catalog; Reset UI State clears disclosure and
 selection state, not these feature preferences.
 
+`ccu.setting.statusBarProvider` also accepts pairs and all three providers.
+`ccu.setting.statusBarMultiMetric` stores `weekly` (default), `fiveHour` or
+`usage`. Both are display preferences in the existing settings backup and reset
+catalog. A combination reads existing in-memory snapshots for enabled providers.
+It leaves tracking and CLI permissions unchanged. A missing or expired window
+shows a dash. Antigravity shows the highest utilization among available pools for
+that period and names the pool on hover. The status bar stores no quota history.
+
 The optional `codex.statusBarUsageFormat` adds one bounded STATE preference,
 `ccu.setting.codex.statusBarUsageFormat`: a validated string of at most 120
 characters, defaulting to empty. It follows the existing settings reset and exact
@@ -793,16 +1076,17 @@ Numeric diagnostic DTOs and rendered results remain runtime-only. Off bypasses
 projection; source/configuration invalidation, clear/reload and disposal retire
 cached results. Daily diagnostics use materialized processed/output totals and
 available model/role partitions. Codex supplies at most 30 days through a lazy
-host-only adapter. No quota adapter, diagnostic history file or quota observation
-field is added. A complete closed-seven-day statistic is bounded textual context.
+host-only adapter. Antigravity uses the existing daily totals and model counts.
+Missing days stay unknown. These displays add no diagnostic history files or
+quota observation fields. A complete closed-seven-day statistic is bounded textual context.
 
 Compact amount layout is one additional bounded browser preference,
 `ccu.combinedHeatmap.presentation`, cleared with the other sharing keys listed
 above. It defaults to standard; Token/hidden-amount output canonicalizes to
 standard even when a compact amount preference is remembered. One accepted SVG
 remains in memory, with layout included in its identity. Integer rounding does
-not turn a partial subtotal into a guaranteed rounded lower bound. Quality stays
-in descriptions/tooltips rather than visible coverage footers or plus signs.
+not turn a partial subtotal into a guaranteed rounded lower bound. Partial amounts carry a priced-subtotal label. Coverage remains in the
+description and tooltips in compact mode.
 Saving reads back only the exact destination URI just written and compares it
 with the accepted bytes; this verification adds no source-log or credential read.
 
@@ -824,3 +1108,11 @@ missing fields or older checkpoints remain unknown. Normal parsing updates it;
 there is no forced rescan, new file, timer, or change to numeric token accounting.
 中文：新状态栏仅沿既有逐文件解析检查点保留一个可选缓存字段可用性布尔值；缺失字段及
 旧检查点保持未知，由普通解析更新，不强制重扫、不增加文件／定时器，也不改变数值统计。
+
+## Antigravity (Beta) Provider Supplement
+
+- **Source logs (`R3`)**: Strictly read-only local `transcript.jsonl` files under `~/.gemini/antigravity/brain/<id>/.system_generated/logs/` or `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/` (or user-configured `claudeCodeUsage.antigravity.dataDirectory`). Never modified or deleted.
+- **Project inference** (`antigravity.inferProjects`, on by default, machine-local) uses only the default log locations. Reads the local `folderUri` or `gitFolder.folderUri` resources of `~/.gemini/config/projects/<id>.json` (up to 256 entries, 4 MiB total and 512 folders). For a valid planner step, only the structured `Path` argument of `read_file`, `write_file` or `edit_file` is compared with those folders. It never opens the referenced files. One unique matching directory across the session yields a folder name marked as inferred. No match or conflicting matches leave it unattributed. Folder names are visible in the dashboard and user-requested project and session reports. The derived index stores only machine-keyed digests for the folder and catalog revision, or a conflict marker. Turning matching off hides the labels and drops these fields on the next index refresh. The setting stays out of portable backups.
+- **Derived incremental index (`P1b`)**: Stored atomically in `globalStorageUri/antigravity-index-v1-<hmac>.json` with HMAC-pseudonymized `fileKey` and `sessionKey`, numeric token totals, UTC hour buckets, and quality flags. Raw prompts, response bodies, thinking text, tool arguments, conversation titles, and absolute filesystem paths are never persisted. Cleared via `claudeCodeUsage.rebuildAntigravityIndex` or `claudeCodeUsage.clearAllDerivedData`.
+- **Opt-in quota tracking (`antigravity.quota.enabled`, default `false`)**: When explicitly enabled, invokes the documented `agy -p /usage --output-format json` command (without a shell, except that a Windows `.cmd`/`.bat` launcher runs through `cmd.exe` with a character-checked path) to read remaining fraction windows (`5h`, `weekly`). Raw stdout/stderr and account details are never logged or persisted; sanitized numeric observations stored in `quota-observations-v2.json` (`source: "antigravity-cli-usage"`) are cleared by `clearQuotaHistory` / `clearAllDerivedData`.
+- **Custom model pricing (`customModelPricing`, default `""`)**: Optional user-edited JSON map stored in extension `globalState` (`ccu.setting.customModelPricing`) to price unverified or custom models locally without network calls. Cleared by `clearAllDerivedData` or setting reset.

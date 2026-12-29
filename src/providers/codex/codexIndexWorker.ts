@@ -12,6 +12,7 @@ import {
   CodexIndexRecovery,
   CodexIndexV1,
   codexCoverageSettled,
+  hasPendingPaginationBackfill,
   loadCodexIndex,
   saveCodexIndexAtomic,
   updateCodexIndex,
@@ -58,7 +59,8 @@ function needsExpeditedBackfill(
   const firstNonEmptyIndex =
     manifestFiles > 0 && Object.keys(previous.files).length === 0;
   const settled = codexCoverageSettled(previous.coverage);
-  return firstNonEmptyIndex || !settled.complete || !settled.allTime;
+  return firstNonEmptyIndex || !settled.complete || !settled.allTime ||
+    hasPendingPaginationBackfill(previous);
 }
 
 function post(message: CodexWorkerMessage): void {

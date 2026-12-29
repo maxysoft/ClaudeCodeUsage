@@ -29,9 +29,7 @@ Use its task-scoped documentation routes rather than loading every historical
 plan. Verify the actual checkout/branch and current local handoff before a
 version-specific task; a source manifest version is not proof of publication.
 
-Version 2.5.0 combines local achievements and Codex compressed-log
-compatibility. Follow the
-expanded `.jsonl` / `.jsonl.zst` usage allowlist in `AGENTS.md`; source logs remain read-only.
+Follow the expanded `.jsonl` / `.jsonl.zst` usage allowlist in `AGENTS.md`; source logs remain read-only.
 
 Claude-specific compatibility notes:
 
@@ -62,15 +60,19 @@ This fork (`maxysoft/ClaudeCodeUsage`) retains features on top of upstream
 (`jack21/ClaudeCodeUsage`) that are not part of the canonical `AGENTS.md`
 policy. When merging upstream changes, these must survive:
 
-- `src/webview.ts` — "This Week" tab (`tab-week`, `renderWeekData()`,
-  `week-reset-banner` CSS, `weekData`/`weekResetsAt` data plumbing). `weekData`
-  and `weekResetsAt` are the last two `updateData` parameters, after every
-  upstream parameter; new upstream parameters go before them.
+- "This Week" tab, Claude only (`tab-week`, `renderWeekData()` in
+  `src/webview/panels/weekPanel.ts`, `week-reset-banner` in
+  `src/webview/styles/dashboard.css`, `weekData`/`weekResetsAt` plumbing in
+  `src/webview.ts`). `weekData` and `weekResetsAt` are the last two `updateData`
+  parameters, after every upstream parameter; new upstream parameters go before
+  them. The tab follows the billing week, not the global time range.
+- OpenRouter provider tab (`src/providers/openrouter/`, `openrouter.enabled`,
+  `openrouter.apiKey` in SecretStorage).
 - `src/statusBar.ts` — three cost segments shown together in the status bar:
   today's total (`$(pulse)`), this workspace's cost today (`$(folder)`), and
   the current session's cost (`$(history)`), each with its own tooltip column
   in `createTooltip()`.
-- `src/webview.ts` — "Get AI Advice" button and its Content-tab shortcut use an
+- `src/webview/**` — "Get AI Advice" button and its Insights-tab shortcut use an
   inline SVG lightbulb icon, never the `✨` emoji.
 - `package.json` — `"publisher": "maxysoft"` and fork-specific
   `description`/`author`/`contributors`/`repository` fields.
@@ -85,6 +87,6 @@ See `CHANGELOG.md` for the version this fork is currently aligned with upstream.
 **IMPORTANT**: When updating README.md, you MUST simultaneously update all language versions
 (see `AGENTS.md` for the authoritative list, currently `README.md`, `README-en.md`,
 `README-zh-TW.md`, `README-zh-CN.md`, `README-ja.md`, `README-ko.md`, `README-id.md`,
-`README-de-DE.md`, and `README-pt-BR.md`).
+`README-de-DE.md`, `README-pt-BR.md`, `README-tr.md`, and `README-fr.md`).
 This ensures consistency across all documentation and maintains the multi-language support
 that users expect.

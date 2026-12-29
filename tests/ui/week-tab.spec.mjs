@@ -1,4 +1,4 @@
-import { test, expect, openClaude, openCodex } from './support/app.mjs';
+import { test, expect, openClaude, openCodex, selectTimeRange } from './support/app.mjs';
 
 // The This Week tab is fork-exclusive and had no UI coverage at all, which is
 // how several regressions reached a release: the markup kept rendering while
@@ -11,6 +11,8 @@ test('the week tab renders its billing window, charts and usage-tracking card', 
 
   const panel = page.locator('#week');
   await expect(panel).toHaveClass(/active/);
+  // The billing week never follows the global range, so its picker is hidden.
+  await expect(page.locator('#dashboard-time-range')).toBeHidden();
 
   // The reset banner only renders when weekResetsAt survives the plumbing.
   await expect(panel.locator('.week-reset-banner')).toBeVisible();
@@ -35,6 +37,7 @@ test('week drilldown ids stay distinct from the 30-day tab', async ({ page }) =>
   // invariant that matters instead of requiring one for a specific date: every
   // container the week tab renders is namespaced, and the 30-day tab's are not.
   // Without the prefix the two tabs would collide on any shared date.
+  await page.locator('#tab-week').click();
   const weekIds = await page.locator('#week .hourly-detail-container').evaluateAll(
     (nodes) => nodes.map((node) => node.id),
   );
@@ -45,7 +48,9 @@ test('week drilldown ids stay distinct from the 30-day tab', async ({ page }) =>
     expect(id).toMatch(/^hourly-detail-week-\d{4}-\d{2}-\d{2}$/);
   }
 
-  const monthIds = await page.locator('#month .hourly-detail-container').evaluateAll(
+  await page.locator('#tab-overview').click();
+  await selectTimeRange(page, '30d');
+  const monthIds = await page.locator('#overview .hourly-detail-container').evaluateAll(
     (nodes) => nodes.map((node) => node.id),
   );
   expect(monthIds.length).toBeGreaterThan(0);
@@ -72,10 +77,11 @@ test('expanding a week day opens that tab own drilldown row', async ({ page }) =
 
   // toggleHourlyDetail scopes to the active tab, so the 30-day row for the same
   // date must stay closed.
-  await page.locator('#tab-month').click();
+  await page.locator('#tab-overview').click();
+  await selectTimeRange(page, '30d');
   // toBeHidden() alone is satisfied by a missing element, so prove the row
   // exists before asserting it stayed closed.
-  const monthRow = page.locator(`#month .hourly-detail-row[data-date="${date}"]`);
+  const monthRow = page.locator(`#overview .hourly-detail-row[data-date="${date}"]`);
   await expect(monthRow).toHaveCount(1);
   await expect(monthRow).toBeHidden();
 });
@@ -126,10 +132,10 @@ test('a stored week tab falls back cleanly on Codex', async ({ page }) => {
   await page.evaluate(() => localStorage.setItem('ccu.activeTab', 'week'));
   await page.reload();
   await page.locator('.tab-content.active').waitFor();
-  await expect(page.locator('#tab-today')).toHaveAttribute('aria-selected', 'true');
-  expect((await postedMessages(page, 'localDataClientReady')).at(-1)).toMatchObject({ provider: 'codex', activeTab: 'today' });
+  await expect(page.locator('#tab-overview')).toHaveAttribute('aria-selected', 'true');
+  expect((await postedMessages(page, 'localDataClientReady')).at(-1)).toMatchObject({ provider: 'codex', activeTab: 'overview' });
   await dispatchPatch(page, 'codex', 'week', 1);
   await expect.poll(() => postedMessages(page, 'dashboardDataPatchAck'))
     .toEqual([{ command: 'dashboardDataPatchAck', revision: 1, ok: false }]);
-  await expect(page.locator('#tab-today')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('#tab-overview')).toHaveAttribute('aria-selected', 'true');
 });

@@ -234,6 +234,26 @@ test('dashboard cannot delete a stored API key without a host-side confirm', asy
   assert.deepEqual(s.calls, ['reset openrouter.apiKey', 'set advice.apiKey=sk-new']);
 });
 
+test('dashboard cannot set the agy CLI path without a host-side confirm of the exact path', async () => {
+  const p = provider();
+  const s = settingsFake({ 'antigravity.quota.cliPath': '/usr/bin/agy' });
+  p.settings = s;
+  const write = { command: 'updateSetting', key: 'antigravity.quota.cliPath', value: '/tmp/evil/agy' };
+  await handler(write);
+  assert.equal(dialogs.length, 1);
+  assert.ok(dialogs[0].endsWith('\n/tmp/evil/agy'));
+  assert.deepEqual(s.calls, [], 'declined keeps the stored path');
+
+  answer = (items) => items[0];
+  await handler(write);
+  assert.deepEqual(s.calls, ['set antigravity.quota.cliPath=/tmp/evil/agy']);
+
+  dialogs.length = 0;
+  await handler({ ...write, value: '' });
+  assert.equal(dialogs.length, 0, 'clearing the path needs no confirm');
+  assert.equal(s.calls.length, 2);
+});
+
 test('a setting message with an unknown key cannot reject the dashboard handler', async () => {
   const p = provider();
   p.settings = settingsFake();

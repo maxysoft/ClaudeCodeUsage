@@ -15,8 +15,9 @@ experience are the best fit.
 
 Usage ingestion reads only each provider's local metadata and usage logs.
 Usage ingestion is read-only, and Codex data is never mutated.
-Codex provides clearly labelled API-equivalent cost estimates for exactly known
-models, never a bill or subscription charge; unknown models remain unpriced.
+Codex provides clearly labelled API-equivalent cost estimates for models with
+configured or exact built-in rates, never a bill or subscription charge. Weekly
+allowance estimates use the built-in reference rates.
 Its usage JSONL is streamed and temporarily parsed for allowlisted
 metadata; conversation fields are not inspected or used for analysis and are never
 retained. Codex limits are last-observed values from local logs, not real-time billing
@@ -36,6 +37,11 @@ npm run compile          # tsc -> out/
 npm run watch            # recompile on change
 ```
 
+- Run `node --test .github/scripts/markdownLint.test.mjs` to check MD047.
+  Tracked Markdown files end with a single newline. This check also runs in
+  `npm test`.
+  中文审阅：MD047 检查已跟踪的 Markdown 文件以单个换行符结束。该检查包含在
+  `npm test`，也可用上述命令单独运行。
 - Press **F5** in VS Code to launch the Extension Development Host and test
   your changes manually.
 - Install build-only tools with `npm ci --prefix .github/build-tools --ignore-scripts`,

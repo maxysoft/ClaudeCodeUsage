@@ -2,18 +2,22 @@ import * as path from 'path';
 import { readFile } from 'node:fs/promises';
 import { detachedPromptPrefix, isRetryDuplicatePrompt } from '../../promptDedup';
 import { dayKeyInZone, formatHourLabel, hourKeyInZone, monthKeyInZone } from '../../dateKeys';
-import { I18n } from '../../i18n';
+import { getTimezone } from '../../timeZoneState';
 import { scanUsageManifest, sortUsageFilesByEarliestTimestamp, UsageManifest } from '../../claudeUsageFiles';
 import { LoadUsageDiagnostics } from '../../refreshDiagnostics';
-import { BranchUsage, ClaudeUsageRecord, ContentAnalysis, ProjectGroup, ProjectUsage, UsageData } from '../../types';
+import { ClaudeSessionCostState, ClaudeUsageRecord, ContentAnalysis, UsageData } from '../../types';
 import {
   analysisWindowCutoffMs,
   analyzeLine,
   ClaudeDataLoader,
+  ClaudeSessionTelemetrySummary,
   compactUsageRecord,
   finalizeAnalysis,
+  mergeSessionCostStates,
   newAnalysisAcc,
-  recordTimestampBounds,
+  parseClaudeCompactBoundary,
+  parseClaudeCostState,
+  registerClaudeRecordTelemetry,
   tagClaudeSessionEvidence,
   validateUsageRecord,
   validationDropReason,
@@ -71,6 +75,8 @@ export class LegacyClaudeLoader extends ClaudeDataLoader {
       // wrote `summary`. A custom title always wins over an AI one.
       const aiTitleBySession: Record<string, string> = Object.create(null);
       const customTitleBySession: Record<string, string> = Object.create(null);
+      const fileCostStatesBySession = new Map<string, ClaudeSessionCostState[]>();
+      const compactStatsBySession = new Map<string, { count: number; droppedTokens: number }>();
       // Content analysis (last `windowDays` days, default 30) is optional —
       // skipped when the user disables it via claudeCodeUsage.enableContentAnalysis.
       const analysis = analyzeContent ? newAnalysisAcc(analysisCutoffMs) : null;
@@ -142,6 +148,8 @@ export class LegacyClaudeLoader extends ClaudeDataLoader {
           // to drop API-error retry re-logs of the same prompt from the Messages
           // count (see promptDedup.ts).
           const recentPrompts = new Map<string, number>();
+          let latestFileCostState: ClaudeSessionCostState | null = null;
+          let pendingAfterCompact = false;
           for (const line of lines) {
             linesParsed += 1;
             stats.linesScanned += 1;
@@ -163,6 +171,19 @@ export class LegacyClaudeLoader extends ClaudeDataLoader {
               } else if (lineAny.type === 'summary' && typeof lineAny.summary === 'string') {
                 // Legacy location (older Claude Code versions).
                 aiTitleBySession[sessionInfo.sessionId] = lineAny.summary;
+              }
+
+              const costState = parseClaudeCostState(lineAny);
+              if (costState) {
+                latestFileCostState = costState;
+              }
+              const compactEvent = parseClaudeCompactBoundary(lineAny);
+              if (compactEvent) {
+                pendingAfterCompact = true;
+                const prev = compactStatsBySession.get(sessionInfo.sessionId) ?? { count: 0, droppedTokens: 0 };
+                prev.count += 1;
+                prev.droppedTokens += compactEvent.droppedTokens ?? 0;
+                compactStatsBySession.set(sessionInfo.sessionId, prev);
               }
 
               // A sub-agent log's first user message is the task that was
@@ -259,6 +280,10 @@ export class LegacyClaudeLoader extends ClaudeDataLoader {
               // Prefer the real working directory (`cwd`) recorded in the log line
               // over the lossy, dash-encoded folder name when it is available.
               const record = compactUsageRecord(data as ClaudeUsageRecord);
+              if (pendingAfterCompact) {
+                record._afterCompact = true;
+                pendingAfterCompact = false;
+              }
               record._sessionId = sessionInfo.sessionId;
               tagClaudeSessionEvidence(record, file);
               record._projectDirEncoded = sessionInfo.projectPath;
@@ -279,13 +304,11 @@ export class LegacyClaudeLoader extends ClaudeDataLoader {
               const attrPlugin = (parsed as { attributionPlugin?: unknown }).attributionPlugin;
               record._skill = typeof attrSkill === 'string' && attrSkill.trim() !== '' ? attrSkill : undefined;
               record._plugin = typeof attrPlugin === 'string' && attrPlugin.trim() !== '' ? attrPlugin : undefined;
-              // MCP attribution + reasoning effort, stamped the same way.
+              // MCP attribution, stamped the same way.
               const attrMcpServer = (parsed as { attributionMcpServer?: unknown }).attributionMcpServer;
               const attrMcpTool = (parsed as { attributionMcpTool?: unknown }).attributionMcpTool;
               record._mcpServer = typeof attrMcpServer === 'string' && attrMcpServer.trim() !== '' ? attrMcpServer : undefined;
               record._mcpTool = typeof attrMcpTool === 'string' && attrMcpTool.trim() !== '' ? attrMcpTool : undefined;
-              const effort = (parsed as { effort?: unknown }).effort;
-              record._effort = typeof effort === 'string' && effort.trim() !== '' ? effort : undefined;
               if (agentInfo) {
                 record._agentId = agentInfo.agentId;
                 record._agentType = agentInfo.agentType;
@@ -313,6 +336,11 @@ export class LegacyClaudeLoader extends ClaudeDataLoader {
               // raw lines can expose source data; per-line console RPCs can
               // also exhaust workbench/native resources on corrupt history.
             }
+          }
+          if (latestFileCostState) {
+            const list = fileCostStatesBySession.get(sessionInfo.sessionId) ?? [];
+            list.push(latestFileCostState);
+            fileCostStatesBySession.set(sessionInfo.sessionId, list);
           }
         } catch {
           filesFailed += 1;
@@ -438,6 +466,18 @@ export class LegacyClaudeLoader extends ClaudeDataLoader {
           contentAnalysis.calibration = { realOutputTokens, realInputSideTokens };
         }
       }
+      if (fileCostStatesBySession.size > 0 || compactStatsBySession.size > 0) {
+        const telemetryBySession = new Map<string, ClaudeSessionTelemetrySummary>();
+        for (const sessionId of new Set([...fileCostStatesBySession.keys(), ...compactStatsBySession.keys()])) {
+          const mergedCostState = mergeSessionCostStates(fileCostStatesBySession.get(sessionId) ?? []);
+          const compact = compactStatsBySession.get(sessionId);
+          telemetryBySession.set(sessionId, {
+            ...(mergedCostState ? { costState: mergedCostState } : {}),
+            ...(compact && compact.count > 0 ? { compactCount: compact.count, compactDroppedTokens: compact.droppedTokens } : {}),
+          });
+        }
+        registerClaudeRecordTelemetry(records, telemetryBySession);
+      }
       return { records, contentAnalysis, diagnostics: diagnostics() };
     } catch {
       filesFailed = Math.max(filesFailed, 1);
@@ -468,7 +508,7 @@ export class LegacyClaudeLoader extends ClaudeDataLoader {
   }
 
   static getTodayData(records: ClaudeUsageRecord[]): UsageData {
-    const tz = I18n.getTimezone();
+    const tz = getTimezone();
     const today = dayKeyInZone(new Date(), tz);
     const todayRecords = records.filter((record) =>
       dayKeyInZone(new Date(record.timestamp), tz) === today
@@ -478,7 +518,7 @@ export class LegacyClaudeLoader extends ClaudeDataLoader {
   }
 
   static getThisMonthData(records: ClaudeUsageRecord[]): UsageData {
-    const tz = I18n.getTimezone();
+    const tz = getTimezone();
     const thisMonth = monthKeyInZone(new Date(), tz);
     const monthRecords = records.filter(
       (record) => monthKeyInZone(new Date(record.timestamp), tz) === thisMonth
@@ -488,7 +528,7 @@ export class LegacyClaudeLoader extends ClaudeDataLoader {
   }
 
   static getDailyDataForMonth(records: ClaudeUsageRecord[]): { date: string; data: UsageData }[] {
-    const tz = I18n.getTimezone();
+    const tz = getTimezone();
     const thisMonth = monthKeyInZone(new Date(), tz);
 
     // Group records by their calendar day in the configured timezone, keeping
@@ -524,123 +564,6 @@ export class LegacyClaudeLoader extends ClaudeDataLoader {
   }
 
   /**
-   * Group records by project (working directory), then group those projects by
-   * their enclosing git repository — or, when a project is not inside a repo, by
-   * its top-level project folder. Paths that differ only in case are merged.
-   * @param records All loaded usage records
-   * @param limit Maximum number of project groups to return (default 60)
-   */
-  static getProjectBreakdown(
-    records: ClaudeUsageRecord[],
-    limit: number = 60,
-    mode: 'git' | 'folder' | 'flat' = 'git'
-  ): ProjectGroup[] {
-    // 1. Group records per project, merging paths that differ only in case.
-    const recordsByKey: Record<string, ClaudeUsageRecord[]> = Object.create(null);
-    const displayPathByKey: Record<string, string> = Object.create(null);
-
-    for (const record of records) {
-      const rawPath = record._projectPath || record._projectName || 'unknown';
-      const key = this.normalizePath(rawPath);
-      if (!recordsByKey[key]) {
-        recordsByKey[key] = [];
-        displayPathByKey[key] = rawPath;
-      }
-      recordsByKey[key].push(record);
-    }
-
-    const keys = Object.keys(recordsByKey);
-    if (keys.length === 0) {
-      return [];
-    }
-
-    // 2. Common root — the grouping fallback for projects not inside a git repo.
-    const segmentLists = keys.map((k) => k.split('/').filter((s) => s.length > 0));
-    const commonRootLen = this.commonPrefixLength(segmentLists);
-
-    // 3. Build a project per key and assign it to a group (git repo, else folder).
-    const groups: Record<
-      string,
-      { records: ClaudeUsageRecord[]; children: ProjectUsage[]; displayPath: string; isGitRepo: boolean }
-    > = Object.create(null);
-    const gitCache = new Map<string, string | null>();
-
-    keys.forEach((key, idx) => {
-      const projectRecords = recordsByKey[key];
-      const originalPath = displayPathByKey[key];
-      const segments = segmentLists[idx];
-
-      let groupKey: string;
-      let groupDisplayPath: string;
-      let isGitRepo = false;
-
-      if (mode === 'flat') {
-        // Every working directory is its own group.
-        groupKey = segments.join('/');
-        groupDisplayPath = originalPath;
-      } else {
-        let gitRoot: string | null = null;
-        if (mode === 'git') {
-          gitRoot = this.resolveGitRoot(originalPath, gitCache);
-        }
-        if (gitRoot) {
-          groupKey = this.normalizePath(gitRoot);
-          groupDisplayPath = gitRoot;
-          isGitRepo = true;
-        } else {
-          // No git repo (or 'folder' mode): top-level project folder heuristic.
-          const groupLen = commonRootLen === 0 ? segments.length : Math.min(segments.length, commonRootLen + 1);
-          groupKey = segments.slice(0, groupLen).join('/');
-          groupDisplayPath = this.deriveGroupDisplayPath(originalPath, groupKey);
-        }
-      }
-
-      const timestamps = recordTimestampBounds(projectRecords);
-      const first = projectRecords[0];
-      const project: ProjectUsage = {
-        projectName: first._projectName || 'unknown',
-        projectPath: displayPathByKey[key],
-        sessionCount: new Set(projectRecords.map((r) => r._sessionId || 'unknown')).size,
-        firstSeen: new Date(timestamps.first),
-        lastSeen: new Date(timestamps.last),
-        data: this.calculateUsageData(projectRecords),
-      };
-
-      if (!groups[groupKey]) {
-        groups[groupKey] = { records: [], children: [], displayPath: groupDisplayPath, isGitRepo };
-      }
-      for (const record of projectRecords) groups[groupKey].records.push(record);
-      groups[groupKey].children.push(project);
-    });
-
-    // 4. Aggregate each group.
-    const result: ProjectGroup[] = Object.values(groups).map((g) => {
-      const timestamps = recordTimestampBounds(g.records);
-      const sessionCount = new Set(g.records.map((r) => r._sessionId || 'unknown')).size;
-      const children = g.children.sort((a, b) => b.lastSeen.getTime() - a.lastSeen.getTime());
-      const pathSegments = g.displayPath.split(/[\\/]/).filter((s) => s.length > 0);
-      const groupName = pathSegments.length > 0 ? pathSegments[pathSegments.length - 1] : g.displayPath;
-
-      return {
-        groupName,
-        groupPath: g.displayPath,
-        isGitRepo: g.isGitRepo,
-        projectCount: children.length,
-        sessionCount,
-        firstSeen: new Date(timestamps.first),
-        lastSeen: new Date(timestamps.last),
-        data: this.calculateUsageData(g.records),
-        children,
-      };
-    });
-
-    return result
-      .filter((g) => g.data.messageCount > 0)
-      .sort((a, b) => b.lastSeen.getTime() - a.lastSeen.getTime())
-      .slice(0, limit);
-  }
-
-  /**
    * Newest modification time (ms) across all usage log files. Used to skip
    * pointless reloads when nothing has changed since the last load.
    */
@@ -662,7 +585,7 @@ export class LegacyClaudeLoader extends ClaudeDataLoader {
     // monthDateString is a "YYYY-MM-..." key already produced in the configured
     // zone (see getDailyDataForAllTime), so take its month directly and bucket
     // by day in the same zone — no local/UTC boundary mismatch.
-    const tz = I18n.getTimezone();
+    const tz = getTimezone();
     const targetMonth = monthDateString.slice(0, 7);
 
     // Group records by date
@@ -690,7 +613,7 @@ export class LegacyClaudeLoader extends ClaudeDataLoader {
 
   static getDailyDataForAllTime(records: ClaudeUsageRecord[]): { date: string; data: UsageData }[] {
     // Group all records by month (in the configured timezone) for all-time view
-    const tz = I18n.getTimezone();
+    const tz = getTimezone();
     const recordsByMonth: Record<string, ClaudeUsageRecord[]> = {};
 
     records.forEach((record) => {
@@ -716,7 +639,7 @@ export class LegacyClaudeLoader extends ClaudeDataLoader {
   }
 
   static getHourlyDataForToday(records: ClaudeUsageRecord[]): { hour: string; data: UsageData }[] {
-    const tz = I18n.getTimezone();
+    const tz = getTimezone();
     const today = dayKeyInZone(new Date(), tz);
     const todayRecords = records.filter((record) =>
       dayKeyInZone(new Date(record.timestamp), tz) === today
@@ -750,7 +673,7 @@ export class LegacyClaudeLoader extends ClaudeDataLoader {
   }
 
   static getHourlyDataForDate(records: ClaudeUsageRecord[], dateString: string): { hour: string; data: UsageData }[] {
-    const tz = I18n.getTimezone();
+    const tz = getTimezone();
     const dateRecords = records.filter((record) =>
       dayKeyInZone(new Date(record.timestamp), tz) === dateString
     );
@@ -780,42 +703,5 @@ export class LegacyClaudeLoader extends ClaudeDataLoader {
       .sort((a, b) => a.hour.localeCompare(b.hour));
 
     return hourlyData;
-  }
-
-  /**
-   * Group records by git branch (within each project) and aggregate usage.
-   * Returns branches with billable usage, sorted by cost descending.
-   * @param records All loaded usage records
-   * @param limit Maximum number of branches to return (default 60)
-   */
-  static getBranchBreakdown(records: ClaudeUsageRecord[], limit: number = 60): BranchUsage[] {
-    const byKey: Record<string, ClaudeUsageRecord[]> = {};
-    for (const record of records) {
-      const branch = record._gitBranch && record._gitBranch.trim() !== '' ? record._gitBranch : '-';
-      const key = (record._projectName || 'unknown') + '\u0000' + branch;
-      if (!byKey[key]) {
-        byKey[key] = [];
-      }
-      byKey[key].push(record);
-    }
-
-    const result: BranchUsage[] = Object.values(byKey).map((recs) => {
-      const first = recs[0];
-      const branch = first._gitBranch && first._gitBranch.trim() !== '' ? first._gitBranch : '-';
-      const timestamps = recordTimestampBounds(recs);
-      return {
-        branch,
-        projectName: first._projectName || 'unknown',
-        projectPath: first._projectPath || '',
-        sessionCount: new Set(recs.map((r) => r._sessionId || 'unknown')).size,
-        lastSeen: new Date(timestamps.last),
-        data: this.calculateUsageData(recs),
-      };
-    });
-
-    return result
-      .filter((b) => b.data.messageCount > 0)
-      .sort((a, b) => b.data.totalCost - a.data.totalCost)
-      .slice(0, limit);
   }
 }

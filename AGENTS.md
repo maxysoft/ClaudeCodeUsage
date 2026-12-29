@@ -5,11 +5,12 @@ Simplified-Chinese review copy lives in [AGENTS.zh-CN.md](AGENTS.zh-CN.md).
 
 ## Product identity and scope
 
-- Claude Code Usage is a VS Code extension that reads local Claude Code and
-  Codex usage logs. Claude keeps its exact token totals, cost estimates, and
-  OAuth quota; Codex Beta in v2.3.0 has provider-specific local usage and
-  optimization views plus clearly labelled API-equivalent cost estimates,
-  without pretending those estimates are a bill or subscription charge.
+- Claude Code Usage is a VS Code extension that reads local Claude Code,
+  Codex, and Antigravity usage logs. Claude keeps its exact token totals, cost
+  estimates, and OAuth quota; Codex Beta in v2.3.0 and Antigravity (Beta) have
+  provider-specific local usage and optimization views plus clearly labelled
+  API-equivalent cost estimates, without pretending those estimates are a bill
+  or subscription charge.
 - Preserve the established product identity and Claude workflows while adding
   provider-neutral contracts. Claude and Codex dashboard presentation must use
   the same provider-aware render functions and the same CSS contract.
@@ -78,11 +79,25 @@ Simplified-Chinese review copy lives in [AGENTS.zh-CN.md](AGENTS.zh-CN.md).
   client behavior, plus existing host-side receipt/notice ownership. New pure
   calculations and eligibility rules belong in domain modules, not another
   renderer or duplicated scan. Compare never sums cost or quota across providers.
-- `src/i18n.ts`: all user-facing copy for all eight UI locales.
+- `src/i18n.ts`: all user-facing copy for all ten UI locales.
 - `src/types.ts`: shared contracts.
 - Read `ARCHITECTURE.md` before changing module ownership or the data flow. If
   that change is submitted for maintainer review, also provide a faithful
   Simplified-Chinese review companion.
+
+### Model pricing and historical views
+
+- For a new model or alias, follow the [pricing map](ARCHITECTURE.md#model-pricing-changes).
+  Check the built-in dashboard table, provider token semantics and the current
+  achievement reference. Run `pricingCoverage.test.ts` and the relevant provider
+  and amount tests. Document intentional gaps next to the exact IDs.
+- Keep published achievement rates and aliases immutable. A changed book needs
+  a new version and a matching provider entry in `achievementReferenceBooks.ts`.
+  Preserve readers for earlier awards. Never feed runtime overrides into awards.
+- Project history, native Timeline and Release Recap share `projectHistory/`.
+  Keep provider identity and positive-usage checks there. Annual Review reads
+  the existing provider day summaries. Test a stale snapshot, an ambiguous
+  directory and partial coverage when changing these boundaries.
 
 ## Safety and privacy invariants
 
@@ -183,6 +198,26 @@ npm ci --prefix .github/build-tools --ignore-scripts
 - Documentation-only edits verify affected facts, links and document/policy
   tests. They do not establish new runtime, native, performance or release passes.
 
+### Product taste and restraint
+
+- Build a calm, trustworthy developer instrument — never a promotional dashboard
+  or feature junk drawer. Every new control, badge, or card must answer a real
+  user question cleanly; delete redundant or conflicting toggles rather than
+  stacking checkboxes that silently do nothing or contradict each other.
+- Keep everyday data views (`Overview`, `Sessions`, `Workspaces`, `Insights`,
+  `Achievements`, `Compare`) free of rating/star nag footers and unrelated chrome.
+  Low-frequency feedback or rating links belong only in calm, non-blocking spots
+  (such as the Settings footer or the scrollable bottom of Annual Review), never
+  pinned onto sticky action bars or repeated under every tab.
+- Keep top-level navigation focused on switching providers and core data tabs.
+  Sharing, Annual Review, and Release Recap belong inside the Sharing Workspace
+  (with prominent, clear placement there) and the Command Palette rather than
+  crowding the primary header bar.
+- Treat truthful states as part of product taste: during index rebuilds or
+  partial backfill, never flash silent zeros, hide rebuild progress behind
+  unrelated hints, or silently disrupt an active modal, preview, drawer, or save
+  dialog on background ticks.
+
 ### Plugin-scoped visual changes
 
 - Preserve existing navigation, tabs, interactions and compact plugin density.
@@ -242,13 +277,50 @@ selection) must use the existing persistence mechanism and include an operation
 → update → reload → state-remains test, preserving relevant focus and scroll
 anchors. A static assertion of the first render is not acceptance evidence.
 
+### Full-surface visual, interactive, lifecycle, and performance acceptance
+
+Before requesting review or cutting a release for any UI, copy, refresh,
+indexing, or export change, agents must run automated and visual verification
+across the real hydrated webview harness rather than relying on manual human
+discovery:
+
+- **Tri-provider visual read-through**: Capture and visually inspect affected
+  views across all three providers (`Claude`, `Codex`, `Antigravity`) and
+  `Compare`, covering every affected tab, sub-tab, modal, and drawer in `dark`
+  and `light` themes, `en` and `zh-CN` locales, and narrow (`360px`/`520px`)
+  plus desktop (`1280px`) viewports. Confirm `0px` unintended horizontal
+  document overflow, legible contrast (WCAG AA ≥ 4.5:1 for normal text), zero
+  clipped or colliding labels, zero untranslated dropdown options, and zero
+  stale tab names.
+- **Button-by-button interactive verification**: Exercise every added or modified
+  button, select, checkbox, filter, drilldown, export, and Command Palette entry
+  end-to-end — including loading/disabled feedback, empty/error states, keyboard
+  reachability, and overwriting an existing destination in OS Save dialogs.
+  Never call `window.confirm()`, `window.alert()`, or `window.prompt()` in
+  webview client code (VS Code webviews silently block them); confirm destructive
+  or overwriting actions through Extension Host `vscode.window.showWarningMessage`
+  with `{ modal: true }`.
+- **Background-refresh and rebuild-index chaos verification**: Trigger live
+  `dashboardDataPatch` and progress updates while interactive surfaces are open
+  (Annual Review, Sharing Workspace, Settings search/pricing editor, Conversation
+  Drawer, Project History, expanded `<details>` and workspace groups). Verify
+  zero preview blanking, zero scroll jumps, zero focus hijacking, zero aborted
+  in-flight exports, and zero collapsed user state. Verify rebuilding/partial
+  and empty-historical-year states show honest per-provider status and a working
+  refresh path instead of silent zeros or misleading retention warnings.
+- **Zero-churn performance gate**: Unchanged warm polls and file-watch ticks
+  must emit zero panel `innerHTML` replacements. High-frequency progress updates
+  must travel on lightweight targeted messages and stay out of panel HTML cache
+  keys; multi-pass backfill continuations must yield cleanly without tight
+  zero-delay `*Refreshing` toggle loops.
+
 ## Localization and review documents
 
-- Every user-facing string goes through `I18n` with all eight UI locales:
-  `en`, `de-DE`, `zh-TW`, `zh-CN`, `ja`, `ko`, `pt-BR`, and `id`.
-- Update all nine README files together: `README.md`, `README-en.md`,
+- Every user-facing string goes through `I18n` with all ten UI locales:
+  `en`, `de-DE`, `zh-TW`, `zh-CN`, `ja`, `ko`, `pt-BR`, `id`, `tr`, and `fr`.
+- Update all eleven README files together: `README.md`, `README-en.md`,
   `README-de-DE.md`, `README-zh-CN.md`, `README-zh-TW.md`, `README-ja.md`,
-  `README-ko.md`, `README-pt-BR.md`, and `README-id.md`.
+  `README-ko.md`, `README-pt-BR.md`, `README-id.md`, `README-tr.md`, and `README-fr.md`.
 - README release summaries follow the existing minor-version What's New format:
   a short feature list, not an implementation diary or a second manual.
   Detailed rules, storage contracts and verification belong in linked documentation
@@ -344,7 +416,7 @@ An unreviewed automated Codex first pass uses exactly:
 - Attribution must name the actual generator. The current first-pass runner
   defaults to DeepSeek and must not be relabelled Codex.
 - The wrapper, not model output, owns the trusted footer and emits exactly one.
-- Credit Claude Code and OpenAI Codex as development tools in all nine README
+- Credit Claude Code and OpenAI Codex as development tools in all eleven README
   files. Do not put tools in Release Drafter's human contributor list. A commit
   mainly written by OpenAI Codex must include this exact trailer:
 

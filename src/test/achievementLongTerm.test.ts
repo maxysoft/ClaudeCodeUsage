@@ -18,7 +18,7 @@ test('existing Claude and nonconsecutive activity routes continue beyond Gold wi
     const targets = ids.map(id => ACHIEVEMENT_DEFINITIONS.find(row=>row.id===id)!.target);
     assert.ok(targets.every((value,i) => Number.isSafeInteger(value) && value>0 && (!i || value>targets[i-1])),series);
     for (const id of ids.slice(3)) assert.equal(isLegacyAchievementId(id),false,'new rank cannot be imported as v1 proof');
-    for (const locale of ['en','zh-CN','zh-TW','de-DE','ja','ko','pt-BR','id']) {
+    for (const locale of ['en','zh-CN','zh-TW','de-DE','ja','ko','pt-BR','id','tr','fr']) {
       const copy=achievementCopyFor(locale);
       for (const [index,id] of ids.entries()) {
         assert.ok(copy.titles[id],`${locale}:${id}`);
@@ -44,9 +44,11 @@ test('all new ranks use the exact existing counter at boundary and never borrow 
   for (const rule of LONG_TERM_ACHIEVEMENT_DEFINITIONS) {
     for (const offset of [-1,0,1]) {
       const count=rule.target+offset;
-      const facts:any={claudeTokens:0,codexTokens:0,activeDays:0,claudeFamilies:[],
-        claudeFamilyTokens:{sonnet:0,opus:0,haiku:0},fable:{processedTokens:0,outputSessions:0},
-        calendar:{familyDays:{},activeWeeks:0},codex: {}};
+      const facts:any={claudeTokens:0,codexTokens:0,antigravityTokens:0,activeDays:0,claudeFamilies:[],
+        claudeFamilyTokens:{sonnet:0,opus:0,haiku:0},
+        antigravityFamilyTokens:{'gemini-pro':0,'gemini-neon':0,'gemini-flash':0},
+        fable:{processedTokens:0,outputSessions:0},
+        calendar:{familyDays:{},activeWeeks:0},codex:{}};
       if(rule.series==='sonnet-main') facts.claudeFamilyTokens.sonnet=count;
       else if(rule.series==='opus-cannon') facts.claudeFamilyTokens.opus=count;
       else if(rule.series==='haiku-worker') facts.claudeFamilyTokens.haiku=count;
@@ -56,11 +58,21 @@ test('all new ranks use the exact existing counter at boundary and never borrow 
       else if(rule.series==='claude-output') facts.claudeOutputTokens=count;
       else if(rule.series==='claude-cache-creation') facts.claudeCacheCreationTokens=count;
       else if(rule.series==='cache-wizard') facts.claudeCacheReadTokens=count;
+      else if(rule.series==='antigravity-gemini-pro') facts.antigravityFamilyTokens['gemini-pro']=count;
+      else if(rule.series==='antigravity-gemini-neon') facts.antigravityFamilyTokens['gemini-neon']=count;
+      else if(rule.series==='antigravity-gemini-flash') facts.antigravityFamilyTokens['gemini-flash']=count;
+      else if(rule.series==='antigravity-output') facts.antigravityOutputTokens=count;
+      else if(rule.series==='antigravity-cache-read') facts.antigravityCachedInputTokens=count;
+      else if(rule.series==='antigravity-sessions') facts.antigravityOutputSessions=count;
       else if(rule.series==='active-days') facts.activeDays=count;
       else if(rule.series==='active-weeks') facts.calendar.activeWeeks=count;
+      else if(rule.series==='antigravity-gemini-pro-days') facts.calendar.familyDays['gemini-pro']=count;
+      else if(rule.series==='antigravity-gemini-neon-days') facts.calendar.familyDays['gemini-neon']=count;
+      else if(rule.series==='antigravity-gemini-flash-days') facts.calendar.familyDays['gemini-flash']=count;
       else facts.calendar.familyDays[rule.series.replace('-days','')]=count;
       facts.claudeTokens=Math.max(count,facts.claudeOutputTokens??0,facts.claudeCacheCreationTokens??0,
         facts.claudeCacheReadTokens??0);
+      facts.antigravityTokens=Math.max(count,facts.antigravityOutputTokens??0,facts.antigravityCachedInputTokens??0);
       const result=evaluateAchievements(facts).find(row=>row.id===rule.id)!;
       assert.equal(result.progress,count,rule.id);
       assert.equal(result.unlocked,offset>=0,rule.id);

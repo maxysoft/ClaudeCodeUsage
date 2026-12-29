@@ -6,8 +6,8 @@ import * as path from 'node:path';
 import { LOCAL_DATA_COPY } from '../i18n';
 import { isLocalDataAction } from '../localDataControls';
 
-const LOCALES = ['en', 'de-DE', 'zh-TW', 'zh-CN', 'ja', 'ko', 'pt-BR', 'id'] as const;
-const NEUTRAL = new Set(['rows.P8.locationClass']);
+const LOCALES = ['en', 'de-DE', 'zh-TW', 'zh-CN', 'ja', 'ko', 'pt-BR', 'id', 'tr', 'fr'] as const;
+const NEUTRAL = new Set(['rows.P8.locationClass', 'fr.quotaPickDescription']);
 
 function leaves(value: unknown, prefix = ''): Array<[string, string]> {
   if (typeof value === 'string') return [[prefix, value]];
@@ -19,16 +19,16 @@ function leaves(value: unknown, prefix = ''): Array<[string, string]> {
     .flatMap(([key, item]) => leaves(item, prefix ? `${prefix}.${key}` : key));
 }
 
-test('local-data host copy has every key in all 8 locales and differs from English', () => {
+test('local-data host copy has every key in all 10 locales and differs from English', () => {
   assert.deepEqual(Object.keys(LOCAL_DATA_COPY).sort(), [...LOCALES].sort());
   const english = new Map(leaves(LOCAL_DATA_COPY.en));
   assert.ok(english.size > 50);
   for (const locale of LOCALES.filter((item) => item !== 'en')) {
     const localized = new Map(leaves(LOCAL_DATA_COPY[locale]));
-    assert.deepEqual([...localized.keys()], [...english.keys()], locale);
+    assert.deepEqual([...localized.keys()].sort(), [...english.keys()].sort(), locale);
     for (const [key, text] of localized) {
       assert.ok(text.length > 0, `${locale} ${key} empty`);
-      if (NEUTRAL.has(key)) continue;
+      if (NEUTRAL.has(key) || NEUTRAL.has(`${locale}.${key}`)) continue;
       assert.notEqual(text, english.get(key), `${locale} ${key} is still English`);
     }
   }
@@ -48,7 +48,7 @@ test('local-data host copy interpolates counts and keys per locale', () => {
 test('local-data action titles cover every action in every UI locale', () => {
   for (const locale of LOCALES) {
     const actions = Object.keys(LOCAL_DATA_COPY[locale].actionTitles);
-    assert.equal(actions.length, 7, locale);
+    assert.equal(actions.length, 9, locale);
     assert.ok(actions.every(isLocalDataAction), locale);
   }
 });

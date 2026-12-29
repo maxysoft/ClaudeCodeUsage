@@ -1,6 +1,6 @@
 # Claude Code 使用量監控
 
-🌐 **語言**: [🏠 Main](README.md) | [English](README-en.md) | [Deutsch](README-de-DE.md) | **繁體中文** | [简体中文](README-zh-CN.md) | [日本語](README-ja.md) | [한국어](README-ko.md) | [Português (Brasil)](README-pt-BR.md) | [Bahasa Indonesia](README-id.md)
+🌐 **語言**: [🏠 Main](README.md) | [English](README-en.md) | [Deutsch](README-de-DE.md) | **繁體中文** | [简体中文](README-zh-CN.md) | [日本語](README-ja.md) | [한국어](README-ko.md) | [Português (Brasil)](README-pt-BR.md) | [Bahasa Indonesia](README-id.md) | [Türkçe](README-tr.md) | [Français](README-fr.md)
 
 ---
 
@@ -16,9 +16,10 @@
 
 - Claude 與 Codex 成就頁採用一致的新佈局。成就保留原圖尺寸，等級飾件沿外緣展開；分享卡突出圖案、徽章置中排列，保留原授獎資格。
 - 專案圖表集中顯示 30／90 天範圍、已索引 Token 小計與涵蓋狀態，圖例數值對齊以利比較。初始顯示近期日期，並保留使用者捲動位置；日／週／月尺度、專案篩選及未知／零／部分小計的區別均保留。
-- 金額分享可選緊湊版式，預設仍為標準。Claude 與 Codex 金額分開；修改設定後須重新接受預覽，儲存後會讀回 SVG 原始位元組並核驗。
+- 金額分享可選緊湊版式，預設仍為標準。各供應商的金額分開顯示。修改設定後須重新接受預覽，儲存後會讀回 SVG 原始位元組並核驗。
 - 七天用量及分供應商金額成就依已結束的連續七自然日核驗；舊獎項保留原紀錄並註明舊規則，證據不足時不補造日期。實際額度重置週期不變。
-- Claude 與 Codex 分析先呈現同範圍關鍵數值，再看觀察、依據與建議。每實際經過小時的輸出及已觀察用量變化預設關閉，保留部分涵蓋說明；小時輸出不是生成 TPS，變化不證明因果。
+- Codex 的 API 等值金額成就及各推理檔位的費用統計已納入 GPT-6.3 Astra。已取得的徽章保留原參考價版本。
+- Claude、Codex 和 Antigravity 的分析頁先顯示所選期間的重要數據，再列出觀察、依據與建議。每實際經過小時的輸出及已觀察用量變化預設關閉，保留部分涵蓋說明；小時輸出不是生成 TPS，變化不證明因果。
 - Codex 可透過選填的 `codex.statusBarUsageFormat` 同時顯示輸入、輸出與快取用量；留空沿用目前指標。詳見[格式說明](CHANGELOG.md)。
 
 上述更新保留本機用量處理；Claude 憑證維持唯讀，擴充功能從不重新整理。詳見[本機資料與清除](LOCAL-DATA.zh-CN.md)。
@@ -69,7 +70,50 @@
 - **多廠商定價** — Opus 4.x / Sonnet 4.x / Haiku 4.5 對照 Anthropic 官方定價；OpenAI / Gemini / DeepSeek / Kimi / GLM / Qwen 參考價，含家族感知回退。`Refresh Token Pricing` 可拉取 LiteLLM 即時價格。
 - **個人化** — 語言、時區、小數位數、精簡數字、專案分組、儀表板自動刷新開關。
 
+## v2.6 新功能
+
+- **預算與匯出**：可設定每日或每月預算、選擇開啟提醒、匯出 CSV 或 JSON 用量報表，並備份儀表板設定。Claude、Codex 與 Antigravity 的工作階段報表均涵蓋所選日期內已建立索引的所有工作階段，並保留帶命名空間的 Codex 模型別名（如 `gateway/team:model`）。比較頁按供應商分別顯示費用估算。Codex 費用估算支援 GPT-6.3 Astra 與自訂/命名空間模型單價覆寫（舊索引自動觸發一次重建）；Antigravity API 等效估算與成就支援 Gemini Helium（`gemini-helium`，含 `low`/`medium`/`high`/`xhigh` 檔位），已獲得的舊徽章保留原參考價版本。
+- **索引與分析**：背景執行緒儲存壓縮增量 Claude 本機用量索引，降低大歷史下的記憶體與磁碟 I/O 並回收閒置背景執行緒。日誌有提供資料時，可檢視原生思考 Token、快取時長、推理強度與子代理活動。Codex 和 Antigravity 的分析頁採用與 Claude 相同的版面，僅顯示可從各自本機紀錄確認的指標。
+- **成就與額度**：新增 Antigravity、跨供應商及 Claude 工作方式成就。校準記錄時會一併核對 Antigravity 的本機歷史記錄。資料充足時，在 Claude 狀態列範本加入 `{5h.eta}`，即可查看預計多久用完 5 小時額度。Claude 額度預測可在用量明細下方展開。每週額度的 API 等效估算以簡短標籤標示週期及定價涵蓋情形。
+- **狀態列與側欄**：滑鼠移至狀態列時可顯示快捷操作或多供應商摘要，也可啟用用量側欄查看用量、額度與工作階段詳情。狀態列可同時顯示任兩家或全部三家已啟用的供應商，例如 Codex + Antigravity。可查看每週或 5 小時額度的已用比例，也可顯示各自的用量指標。預設仍為「自動」。
+- **日期與分享**：在資料上方切換共用的日期範圍。分享與比較頁先顯示用量比較，再提供支援本機 SVG 與高清 PNG 匯出的分享工具。部分模型缺少價格時，分享的熱力圖會標示「已定價小計」，日期格不再使用虛線外框。
+- **工作階段與設定**：從日期、模型、專案或分支切換到對應的工作階段，並在側面板閱讀 Claude 對話。設定支援搜尋、狀態列格式預覽、以表格編輯模型費率（含 Codex 閘道別名），以及複製去識別化設定摘要分享給同事。Antigravity 工作階段的檔案操作只符合一個已登記資料夾時，專案名稱旁會標示「推定」。
+
+詳見[更新日誌](CHANGELOG.md)和[本機資料與隱私](LOCAL-DATA.zh-CN.md)。
+
+## 專案活動與回顧
+
+### 專案成長史
+
+在 **工作區 → 專案** 展開成長史，或在 VS Code 執行「Claude Code Usage: 專案成長史」。選取日期範圍，展開活躍日並開啟工作階段摘要。按 Esc 可回到同一天。最早和最近的日期取自本機現有索引。Antigravity 的專案歸屬為推定。若 Codex 存放庫另列，可在成長史中手動選取。無須 Git。
+
+「里程碑」與「所有活躍日」分別標示所選範圍內的數量。可前往指定日期或範圍內最近的活動。缺少部分工作階段識別碼時，只列出已關聯的工作階段，總數顯示為不詳。僅有快取還原的 Claude 目錄提示時，不計入此專案的活動。
+
+### 時間軸中的專案活動
+
+在支援正式時間軸 API 的 VS Code 1.145 以上版本中，從命令選擇區執行 **在時間軸中顯示或隱藏專案 AI 活動**。此功能預設關閉，僅適用於目前視窗，重新載入後會關閉。
+
+在檔案總管中以滑鼠右鍵按一下本機工作區根目錄，選取 **Open Timeline**，或從時間軸選單選取 **Pin Workspace Timeline**。選取日期可列出該工作目錄當天的工作階段。選取工作階段後按 Enter，即可在本機檢視該工作階段當天的用量摘要，不會開啟對話內容。檢視後可選取「返回工作階段清單」。當天須有已建立索引的工作階段與實際活動時間才會顯示。同名目錄以根目錄編號區分。詳見[資料涵蓋範圍與隱私](LOCAL-DATA.md)。
+
+### 年度報告
+
+在命令選擇區執行 **年度報告**。啟用分享後，也能從儀表板開啟。使用多種工具時，按鈕在「分享與比較」中。只使用一種工具時，在「總覽」選取「所有」即可看到。
+
+選擇年份後，可逐段閱讀或略過，回顧活躍日和常用模型系列的變化。今年依設定的時區統計到今天。開啟有紀錄的月份，可查看活躍日期和每天記錄到的工具數。同一天只計算一次，無法據此判斷多種工具是否同時執行。
+
+預覽區支援 **3 套視覺主題**（精密儀器 / 紙墨畫報 / 星夜極光）與 **4 種版式**切換：**完整畫像**（預設，可包含用量指標、白名單模型標籤、峰值日期與標註為估算的 API 等效金額）、**工程深潛**（隱藏金額）、**GitHub 橫幅**（16:9 寬版含 52 週微縮熱力圖）與 **極簡匿名**（嚴格匿名，僅保留計數並可選加入最活躍月份名稱），並可在本機儲存/複製 2 倍高清 PNG、儲存 SVG 或複製對應目前版式的 README Markdown，全程本機產生且絕不上傳。[查看卡片包含的資料](LOCAL-DATA.zh-CN.md#年度报告)
+
+### 版本開發回顧與片尾字幕
+
+在受信任的本機工作區，從命令選擇區執行 **版本開發回顧與片尾字幕**，選取儲存庫根目錄和起訖兩個 Git 標籤。
+回顧分別列出新增的提交數、提交天數和專案使用 AI 工具的天數。AI 活動只計入所選時段完整涵蓋的日曆日，無法據此判斷程式碼由誰撰寫。
+
+片尾名錄可靜態閱讀，也能播放和暫停。分享前先查看[預設匿名的預覽](LOCAL-DATA.md#release-recap-and-credits)，再複製供 GitHub Release 使用的 Markdown，或將靜態卡片另存為 SVG。擴充功能不會上傳內容。
+
 ## v2.5 新功能
+
+<details>
+<summary>v2.5 版本 · 本機成就、額度節奏與壓縮紀錄</summary>
 
 - **本機成就** — 查看已獲徽章、進度與下一目標。預設開啟，可在設定的「本機成就」
   （`enableAchievements`）中關閉。日期依據保留日誌，不代表完整帳號歷史；手動校準可更新支援的日期。
@@ -82,6 +126,15 @@
   不儲存解壓副本，同一份歷史不會重複計數。
 
 日期涵蓋、匯出、儲存與額度限制詳見[更新日誌](CHANGELOG.md)及[本機資料與隱私](LOCAL-DATA.zh-CN.md)。
+
+</details>
+
+## Antigravity (Beta)
+
+- **唯讀本機對話日誌索引** — 支援讀取 `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` 與 `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`（或自訂 `antigravity.dataDirectory`），僅在擴充功能儲存區保存增量位移與衍生索引，不觸碰 Antigravity SQLite 狀態檔。
+- **選填官方 `agy` 額度查詢** — 預設關閉（`antigravity.quota.enabled`）；開啟後以唯讀子行程呼叫本機 `agy -p /usage --output-format json`（含冷卻快取），顯示模型池剩餘額度與依模型池對齊的每週等值估算。
+- **內建與自訂模型單價** — 內建支援 Gemini Helium（`gemini-helium`，含 `low`/`medium`/`high`/`xhigh` 推理檔位）的 Google Standard 費率與 2026 年 12 月 Google 成就參考價表（保留舊徽章）；並可透過 `customModelPricing` JSON 為其他未定價模型設定費率，未設定時維持 Unpriced（`—`）。
+- **三端分享與比對** — 提供 `Antigravity (Beta)` 與 `Compare` 分頁，以及三供應商熱力圖匯出（`claude`、`codex`、`antigravity`、`both`、`all`）。詳見[本機資料與隱私](LOCAL-DATA.zh-CN.md)。
 
 ## v2.4 新功能
 
@@ -158,9 +211,13 @@ ext install GrowthJack.claude-code-usage
 
 ## 設定
 
+在儀表板的設定頁使用 **匯出設定** 和 **匯入設定**，以 JSON 檔案移轉可攜式偏好設定。憑證、本機路徑、自由文字與使用資料會保留在原本的安裝中。
+
+介面語言可選擇 `tr`（土耳其語），或保留 `auto` 跟隨 VS Code。常用時區包含 **(UTC+03:00) İstanbul**（`Europe/Istanbul`）。
+
 開啟設定（`Ctrl+,`）並搜尋 **`Claude Code Usage`**。所有設定皆為選用，最常用的：
 
-- `language` — 介面語言（`auto` / `en` / `de-DE` / `zh-TW` / `zh-CN` / `ja` / `ko` / `pt-BR` / `id`）。
+- `language` — 介面語言（`auto` / `en` / `de-DE` / `zh-TW` / `zh-CN` / `ja` / `ko` / `pt-BR` / `id` / `tr` / `fr`）。
 - `timezone` — 日期顯示用的 IANA 時區（如 `Asia/Hong_Kong`）。
 - `usageLimitTracking` — 顯示真實的 5 小時 / 每週配額指示器。
 - `showCost` / `showContext` — 切換狀態列的成本項目與上下文視窗佔用指示器（類似 `/context`）。
@@ -221,7 +278,11 @@ Code 的 `stats-cache` 則逐行累加。本擴充功能不會用倍率去貼合
 
 ## 致謝
 
-由 [@jack21](https://github.com/jack21) 建立、[@Carl723000](https://github.com/Carl723000) 維護；PR 與 issue 貢獻者的完整名單見[主 README 的 Credits](README.md#credits)。開發工具 [Claude Code](https://claude.com/claude-code) 與 [OpenAI Codex](https://developers.openai.com/codex/) 另行致謝。
+由 [@jack21](https://github.com/jack21) 建立、[@Carl723000](https://github.com/Carl723000) 維護。
+感謝 [@ramazansancar](https://github.com/ramazansancar) 提供土耳其語翻譯，並為儀表板新增依使用日期套用模型價格與備份設定的功能（[#153](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/pull/153)）。
+[主 README 的完整致謝名單](README.md#credits)依已合併的 PR、問題回報與未合併的提案分組。
+
+開發工具 [Claude Code](https://claude.com/claude-code) 與 [OpenAI Codex](https://developers.openai.com/codex/) 另行致謝。
 
 **歡迎提出 Issue、PR 與想法** —— 這正是專案成長的方式。
 

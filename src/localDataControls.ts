@@ -45,7 +45,9 @@ export interface LocalDataInventory {
 }
 
 export type LocalDataAction =
+  | 'rebuild-claude-index'
   | 'rebuild-codex-index'
+  | 'rebuild-antigravity-index'
   | 'clear-quota-history'
   | 'clear-advice-data'
   | 'reset-ui-state'
@@ -54,7 +56,9 @@ export type LocalDataAction =
   | 'clear-all-derived-data';
 
 const LOCAL_DATA_ACTIONS: readonly LocalDataAction[] = [
+  'rebuild-claude-index',
   'rebuild-codex-index',
+  'rebuild-antigravity-index',
   'clear-quota-history',
   'clear-advice-data',
   'reset-ui-state',
@@ -121,6 +125,8 @@ export const LOCAL_DATA_GLOBAL_STATE_KEYS = [
   'ccu.achievements.hours.v2',
   'ccu.achievements.hours.v3',
   'ccu.adviceEffectiveness.localState',
+  'ccu.antigravity.machineSalt',
+  'ccu.claude.machineSalt',
   'ccu.codex.backgroundWork.v1',
   'ccu.codex.machineSalt',
   'ccu.heatmapPath',
@@ -143,11 +149,21 @@ export const LEGACY_ADVICE_LOCAL_STATE_KEYS: readonly string[] = [
 ];
 
 export const LOCAL_DATA_ACTION_TARGETS: Record<LocalDataAction, readonly string[]> = {
+  'rebuild-claude-index': [
+    'globalStorageUri/claude-index-v1-<fingerprint>.json (and sibling .json.delta incremental log)',
+    'exact claude-index-v1-*.json(.delta).tmp-<pid>-<uuid> interrupted-write files',
+    'runtime Claude derived views (then rebuilt from read-only source logs)',
+  ],
   'rebuild-codex-index': [
     'globalStorageUri/codex-index-v1.json',
     'exact codex-index-v1.corrupt-<timestamp>-<pid>.json recovery files',
     'exact codex-index-v1.json.tmp-<pid>-<uuid> interrupted-write files',
     'runtime Codex derived views (then rebuilt from read-only source logs)',
+  ],
+  'rebuild-antigravity-index': [
+    'globalStorageUri/antigravity-index-v1-<fingerprint>.json',
+    'exact antigravity-index-v1-*.json.tmp-<pid>-<uuid> interrupted-write files',
+    'runtime Antigravity derived views (then rebuilt from read-only source transcripts)',
   ],
   'clear-quota-history': [
     'selected rows in globalStorageUri/quota-observations-v2.json; an all-clear retains one valid empty canonical document',
@@ -166,7 +182,7 @@ export const LOCAL_DATA_ACTION_TARGETS: Record<LocalDataAction, readonly string[
     'active ccu.setting.enableShareCard and retired compatibility ccu.setting.showHeatmap',
     'ccu.sharing.template presentation selection',
     'ccu.sharing.achievementBadges selected earned-badge IDs',
-    'ccu.combinedHeatmap.title, .range, .privacyPreview, .intensityMode, .palette, .customAccent, .provider, .metric, .showAmounts, and .presentation Webview keys',
+    'ccu.combinedHeatmap.title, .range, .privacyPreview, .intensityMode, .palette, .customAccent, .provider, .metric, .showAmounts, .presentation, and .showAttribution Webview keys',
     'ccu.heatmapDestination.v1 plus legacy ccu.heatmapRepo and ccu.heatmapPath destination strings',
     'in-memory share-card SVG/configuration preview',
   ],
@@ -177,10 +193,12 @@ export const LOCAL_DATA_ACTION_TARGETS: Record<LocalDataAction, readonly string[
   'clear-all-derived-data': [
     'P12 globalStorageUri/achievements-v2.json (current and legacy rule records), achievements-v1.json and their exact regular interrupted-write files; retains an empty v2 clear tombstone and an empty v1 downgrade fence',
     'P1 exact Codex index/recovery/interrupted-write file family',
+    'P1b exact Antigravity index/interrupted-write file family',
+    'P1c exact Claude index/interrupted-write file family',
     'P2 exact quota-observation/quarantine/interrupted-write file family, replaced by one valid empty canonical document',
     'P3/P4 ccu.usageLimits.* and ccu.weeklyQuotaHistory.v1.* migration inputs',
     'P6 exact catalogued ccu.setting.<key> names, worker/release/migration keys, pending client-reset marker, and currently inspectable configuration scopes',
-    'P7 ccu.codex.machineSalt and ccu.quota.fingerprintSalt.v1',
+    'P7 ccu.claude.machineSalt, ccu.codex.machineSalt, ccu.antigravity.machineSalt and ccu.quota.fingerprintSalt.v1',
     'P8 SecretStorage claudeCodeUsage.secret.advice.apiKey and claudeCodeUsage.secret.openrouter.apiKey plus exact plaintext migration locations',
     'ccu.openrouter.creditHistory.v1 observed OpenRouter credit snapshots',
     'P9 ccu.adviceEffectiveness.localState and claudeCodeUsage.adviceEffectiveness.feedback.v1',

@@ -13,6 +13,17 @@ async function bounded(work, milliseconds, reason) {
     timer = setTimeout(() => reject(new Error('native-test-runner:' + reason)), milliseconds);
   })]); } finally { clearTimeout(timer); }
 }
+async function waitForPanelReady(view, milliseconds = 15_000) {
+  const panel = view.panel;
+  assert.ok(panel, 'dashboard panel created');
+  const deadline = performance.now() + milliseconds;
+  for (;;) {
+    if (view.panel !== panel) throw new Error('native-test-runner:panel-replaced');
+    if (view.webviewClientReady === true) return;
+    if (performance.now() >= deadline) throw new Error('native-test-runner:panel-ready-timeout');
+    await delay(25);
+  }
+}
 async function disposePanelAndWait(view, milliseconds = 10_000) {
   const panel = view.panel;
   assert.equal(typeof panel?.onDidDispose, 'function', 'real panel disposal event available');
@@ -68,10 +79,47 @@ function assertZeroBodyWarmRefreshes(io, minimum) {
   assert.equal(io.claude.unknownBytesRead, 0, 'known warm I/O');
   assert.equal(io.claude.bytesRead, 0, 'zero warm body bytes');
 }
+function settingMatches(api, key, expected) {
+  return api.context.globalState.get('ccu.setting.' + key) === expected &&
+    api.instance.settings.get(key) === expected && api.instance.getConfiguration()[key] === expected;
+}
+async function waitForSettingReadback(api, key, expected, timeoutMs = 5000) {
+  const { createReadbackStability } = require(path.basename(__filename) === 'native-runner.cjs'
+    ? './native-soak.cjs' : './soak.cjs');
+  const probe = createReadbackStability(), start = performance.now();
+  while (performance.now() - start < timeoutMs) {
+    if (probe.observe(Math.floor(performance.now() - start), settingMatches(api, key, expected))) {
+      return probe.snapshot();
+    }
+    await delay(25);
+  }
+  throw new Error('native-test-runner:setting-readback-timeout');
+}
+// A newly launched background window can briefly receive focus. Blurring
+// cancels a running Codex read. Start the sample after that transition, and
+// never retry a missing observation or discard any I/O from the measured run.
+async function waitForStableFocus(window, activity, stableMs = 1000, timeoutMs = 5000) {
+  const start = performance.now();
+  let last, since;
+  while (performance.now() - start < timeoutMs) {
+    const focused = window.state.focused;
+    if (typeof focused !== 'boolean' || focused !== activity.focused) {
+      since = undefined;
+    } else if (since === undefined || last !== focused) {
+      since = performance.now();
+    } else if (performance.now() - since >= stableMs) {
+      return;
+    }
+    last = focused;
+    await delay(25);
+  }
+  throw new Error('native-test-runner:focus-stability-timeout');
+}
 async function settle(instance) {
   await bounded(instance.initializationWrites, 60_000, 'initialization-timeout');
   const deadline = Date.now() + 60_000;
-  while (instance.refreshGate.active || instance.activeCodexRefreshes.size ||
+  while (instance.refreshGate.active || instance.codexRefreshGate?.active || instance.codexRefreshDrain ||
+      instance.activeCodexRefreshes.size ||
       instance.codexCheckpointHydration || instance.pendingResourceStops.size ||
       instance.codexProviderRetirements.size) {
     if (Date.now() >= deadline) throw new Error('native-test-runner:settle-timeout');
@@ -99,7 +147,7 @@ async function run() {
     return require('./native-soak.cjs').run(plan, JSON.parse(soak));
   }
   const manifest = JSON.parse(await fs.readFile(path.join(plan.root, 'native-stage-manifest.json'), 'utf8'));
-  const samples = [], assertions = [], started = Date.now();
+  const samples = [], assertions = [], readbacks = [], started = Date.now();
   let api, stage = 'activation', failureStage, stopCompleted = false, warmIo = null, outputAppend;
   const sample = phase => {
     const owned = api.instance.resourceOwnership.snapshotForTests(), memory = process.memoryUsage();
@@ -129,6 +177,9 @@ async function run() {
     assert.equal(api.instance.codexHasData, true);
     sample('cold-ready');
     assertions.push('real production Claude and Codex indexes loaded the six synthetic files');
+    stage = 'focus-stability';
+    await waitForStableFocus(vscode.window, api.instance.windowActivity);
+    await settle(api.instance);
     stage = 'warm-refresh';
     const ioProbe = createRefreshIoProbe();
     outputAppend = api.instance.outputChannel.appendLine;
@@ -144,13 +195,36 @@ async function run() {
     assertZeroBodyWarmRefreshes(warmIo, 20);
     sample('twenty-warm-refreshes');
     assertions.push('twenty actual host refreshes observe known zero Claude/Codex body reads and Claude body bytes, without owned network or watcher');
-    stage = 'panel-lifecycle';
+    stage = 'project-history-command';
     const view = api.instance.webviewProvider;
+    await bounded(vscode.commands.executeCommand('claudeCodeUsage.showProjectHistory'), 15_000, 'history-command');
+    await waitForPanelReady(view);
+    assert.equal(view.currentTab, 'workspaces');
+    assert.equal(view.workspaceTab, 'projects');
+    assert.match(view.panel.webview.html, /data-project-history/);
+    const history = view.historyCache?.history;
+    assert.ok(history && history.activeDays === 1);
+    assert.deepEqual(history.sources.map(row => row.provider), ['claude', 'codex']);
+    const selected = history.select({ startDayKey: null, endDayKey: history.asOfDay });
+    assert.equal(selected.sessionsOn(history.firstDay).total, 6);
+    sample('project-history-ready');
+    await disposePanelAndWait(view);
+    assert.equal(view.historyCache, undefined);
+    assert.equal(view.projectHistoryState, undefined);
+    assertNativePanelCachesCleared(view);
+    assertions.push('project history command opened the local workspace and matched six synthetic sessions on one day');
+    stage = 'panel-lifecycle';
     for (let cycle = 1; cycle <= 20; cycle++) {
       view.show('achievements');
       assert.ok(view.panel, 'actual panel created');
       assert.ok(view.panel.webview.html.length > 0, 'actual webview HTML set');
-      await delay(100);
+      if (cycle === 1) {
+        stage = 'panel-client-ready';
+        await waitForPanelReady(view);
+        assertions.push('first dashboard client acknowledged the current panel document');
+      } else {
+        await delay(100);
+      }
       sample('panel-open-' + cycle);
       // Direct synthetic artifact seed exercises lifecycle retirement only.
       // It is not an earned selection, user share consent, preview UI or export.
@@ -161,12 +235,24 @@ async function run() {
       stage = 'panel-lifecycle';
     }
     assertions.push('twenty actual WebviewPanel disposal events clear map/set caches and directly seeded synthetic preview artifacts, not share-consent/export acceptance');
-    stage = 'feature-toggle';
+    // Keep the production write → immediate notification sequence. Host events
+    // may temporarily replay an older memento after the notification. Observe
+    // convergence between toggles without retrying a write or dispatch.
+    const toggle = async (key, enabled, phase) => {
+      stage = phase + '-write';
+      await api.instance.settings.set(key, enabled);
+      stage = phase + '-dispatch';
+      assert.ok(settingMatches(api, key, enabled), 'immediate setting readback');
+      api.instance.onSettingsChangedFromPanel(key);
+      stage = phase + '-settle';
+      await settle(api.instance);
+      stage = phase + '-readback';
+      readbacks.push(await waitForSettingReadback(api, key, enabled));
+      stage = phase + '-verify';
+    };
     const originalProvider = api.instance.codexProvider;
     for (const enabled of [false, true]) {
-      await api.instance.settings.set('enableAchievements', enabled);
-      api.instance.onSettingsChangedFromPanel('enableAchievements');
-      await settle(api.instance);
+      await toggle('enableAchievements', enabled, enabled ? 'achievements-on' : 'achievements-off');
       assert.equal(api.instance.codexProvider, originalProvider);
       assert.equal(api.instance.getConfiguration().enableAchievements, enabled);
       sample(enabled ? 'achievements-on' : 'achievements-off');
@@ -175,14 +261,15 @@ async function run() {
     stage = 'analysis-provider-retirement';
     for (let cycle = 0; cycle < 20; cycle++) {
       const enabled = cycle % 2 !== 0, priorProvider = api.instance.codexProvider;
-      await api.instance.settings.set('enableContentAnalysis', enabled);
-      api.instance.onSettingsChangedFromPanel('enableContentAnalysis');
-      await settle(api.instance);
+      const phase = 'analysis-toggle-' + (cycle + 1);
+      await toggle('enableContentAnalysis', enabled, phase);
       assert.notEqual(api.instance.codexProvider, priorProvider);
       assert.equal(api.instance.codexProviderRetirements.size, 0);
       assert.equal(api.instance.getConfiguration().enableContentAnalysis, enabled);
+      stage = phase + '-refresh';
       await api.instance.refreshData(false, 'manual');
       await settle(api.instance);
+      assert.ok(settingMatches(api, 'enableContentAnalysis', enabled), 'post-refresh setting readback');
       sample('content-analysis-toggle-' + (cycle + 1));
     }
     assertions.push('twenty actual own-state content-analysis toggles await old provider retirement before refreshing the replacement');
@@ -207,7 +294,7 @@ async function run() {
       sourceHead: manifest.sourceHead, stagedRuntimeVersion: manifest.packageVersion,
       vscodeVersion: vscode.version, platform: process.platform,
       outcome: failureStage ? 'fail' : 'pass', failureStage: failureStage ?? null,
-      assertions, samples, warmIo, stopCompleted, elapsedMs: Date.now() - started,
+      assertions, samples, readbacks, warmIo, stopCompleted, elapsedMs: Date.now() - started,
       heapLeakConclusionEstablished: false, pixelVisualAcceptancePassed: false, finalInstallF5Passed: false,
       limits: { sampledHostRssBytes: 2 * 1024 ** 3, panelCycles: 20, warmRefreshes: 20, contentAnalysisToggles: 20 },
     };
@@ -215,5 +302,5 @@ async function run() {
   }
   if (failureStage) throw new Error('native-test-runner:failed-' + failureStage);
 }
-module.exports = { run, disposePanelAndWait, assertNativePanelCachesCleared, settle,
+module.exports = { run, waitForStableFocus, waitForSettingReadback, waitForPanelReady, disposePanelAndWait, assertNativePanelCachesCleared, settle,
   createRefreshIoProbe, assertZeroBodyWarmRefreshes };

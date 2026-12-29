@@ -1,7 +1,7 @@
 import {
+  lstat,
   mkdir,
   open,
-  readFile,
   rename,
   unlink,
 } from 'node:fs/promises';
@@ -13,6 +13,7 @@ import {
   resolveTimeZone,
   rollingDayKeysFromDayKey,
 } from '../../dateKeys';
+import { sweepOrphanedStorageArtifacts } from '../../storageCleanup';
 import {
   NormalizedUsageEvent,
   ProviderLimitSnapshot,
@@ -20,6 +21,8 @@ import {
   ProviderTokenCounts,
 } from '../providerTypes';
 import {
+  CODEX_PARSER_SCHEMA_VERSION,
+  CodexPaginationMeta,
   CodexParserState,
   CodexStructuralEvent,
   createCodexParserState,
@@ -50,6 +53,7 @@ import {
   CodexRuntimeManifestEntry,
   CodexSourceArea,
   diffCodexManifest,
+  pseudonymousRolloutPageKey,
 } from './codexManifest';
 import {
   CodexJsonlReader,
@@ -59,7 +63,6 @@ import {
   scanCodexJsonlLines,
 } from './codexJsonlScanner';
 import {
-  CodexDeduplication,
   classifyCodexSessionDuplicates,
 } from './codexDedup';
 import {
@@ -67,7 +70,7 @@ import {
   PseudonymousIdentityKey,
   pseudonymousIdentityKey,
 } from './codexIdentity';
-import { sanitizeCodexMetadataLabel } from './codexMetadataLabel';
+import { sanitizeCodexMetadataLabel, sanitizeCodexModelLabel } from './codexMetadataLabel';
 import { CodexAchievementUsageWindow, CodexAchievementUsageDelta, copyCodexUsageWindow,
   emptyCodexUsageDelta, addCodexOriginEvent, copyCodexUsageDelta,
   codexOriginBaselineReady, finalizeCodexUsageDelta } from './codexAchievementOrigin';
@@ -110,6 +113,7 @@ export interface CodexFileAggregate {
   session: {
     sessionKey: string;
     parentSessionKey?: string;
+    pagination?: CodexPaginationMeta;
     projectKey?: string;
     projectName?: string;
     projectDirectoryName?: string;
@@ -158,6 +162,7 @@ export interface CodexFileContribution {
   quotaHistory?: CodexQuotaObservation[];
   qualityFlags: string[];
   identityChecked?: boolean;
+  paginationChecked?: boolean;
   periodMigration?: CodexPeriodMigrationState;
   todayMigration?: CodexTodayMigrationState;
   hourProof?: CodexHourProof;
@@ -300,6 +305,7 @@ export function codexCoverageSettled(coverage: CodexIndexCoverage): {
 export interface CodexIdentityCoverage {
   exactDuplicateFiles: number;
   ambiguousSessionGroups: number;
+  paginatedSessionGroups?: number;
   complete: boolean;
 }
 
@@ -707,7 +713,7 @@ function cloneIndex(index: CodexIndexV3): CodexIndexV3 {
 function cloneContribution(
   contribution: CodexFileContribution,
 ): CodexFileContribution {
-  return JSON.parse(JSON.stringify(contribution)) as CodexFileContribution;
+  return structuredClone(contribution);
 }
 
 function addTokens(
@@ -794,6 +800,9 @@ function syncSession(
     ...(state.parentSessionKey
       ? { parentSessionKey: state.parentSessionKey }
       : {}),
+    ...(state.pagination
+      ? { pagination: { ...state.pagination } }
+      : {}),
     ...(state.projectKey ? { projectKey: state.projectKey } : {}),
     ...(state.projectName ? { projectName: state.projectName } : {}),
     ...(state.projectDirectoryName
@@ -801,6 +810,22 @@ function syncSession(
       : {}),
     ...(state.agentNickname ? { agentNickname: state.agentNickname } : {}),
     role: state.role,
+  };
+}
+
+function attachRolloutPageKey(
+  state: CodexParserState,
+  pageKey: string | undefined,
+): CodexParserState {
+  if (!pageKey || state.pagination?.mode !== 'paginated' || state.pagination.pageKey === pageKey) {
+    return state;
+  }
+  return {
+    ...state,
+    pagination: {
+      ...state.pagination,
+      pageKey,
+    },
   };
 }
 
@@ -1193,9 +1218,11 @@ async function updateContribution(
         invalidEventTimestamp ? ['invalid-event-timestamp'] : [],
       ),
       identityChecked: true,
+      paginationChecked: true,
     };
   };
 
+  const pageKey = pseudonymousRolloutPageKey(options.salt, entry.absolutePath);
   const scan = await scanCodexJsonlLines(
     entry,
     io,
@@ -1207,7 +1234,7 @@ async function updateContribution(
     (line) => {
       if (line.trim() !== '') {
         const parsed = parseCodexLine(line, parserState, pseudonymize);
-        parserState = parsed.state;
+        parserState = attachRolloutPageKey(parsed.state, pageKey);
         if (parsed.lineageTokenKey) {
           addLineageToken(lineage, parsed.lineageTokenKey);
         }
@@ -1452,6 +1479,7 @@ async function reconcileContributionLineage(
     };
   };
 
+  const pageKey = pseudonymousRolloutPageKey(options.salt, entry.absolutePath);
   const scan = await scanCodexJsonlLines(
     entry,
     io,
@@ -1465,7 +1493,7 @@ async function reconcileContributionLineage(
         return;
       }
       const parsed = parseCodexLine(line, parserState, pseudonymize);
-      parserState = parsed.state;
+      parserState = attachRolloutPageKey(parsed.state, pageKey);
       if (parsed.limit) {
         quotaHistory = appendCodexQuotaHistory(
           quotaHistory,
@@ -1596,6 +1624,7 @@ async function migrateContributionPeriod(
     },
   });
 
+  const pageKey = pseudonymousRolloutPageKey(options.salt, entry.absolutePath);
   const scan = await scanCodexJsonlLines(
     entry,
     io,
@@ -1609,7 +1638,7 @@ async function migrateContributionPeriod(
         return;
       }
       const parsed = parseCodexLine(line, parserState, pseudonymize);
-      parserState = parsed.state;
+      parserState = attachRolloutPageKey(parsed.state, pageKey);
       if (parsed.limit) {
         quotaHistory = appendCodexQuotaHistory(
           quotaHistory,
@@ -1812,6 +1841,7 @@ async function migrateContributionToday(
     },
   });
 
+  const pageKey = pseudonymousRolloutPageKey(options.salt, entry.absolutePath);
   const scan = await scanCodexJsonlLines(
     entry,
     io,
@@ -1825,7 +1855,7 @@ async function migrateContributionToday(
         return;
       }
       const parsed = parseCodexLine(line, parserState, pseudonymize);
-      parserState = parsed.state;
+      parserState = attachRolloutPageKey(parsed.state, pageKey);
       if (parsed.limit) {
         quotaHistory = appendCodexQuotaHistory(
           quotaHistory,
@@ -1865,6 +1895,29 @@ async function migrateContributionToday(
   return { contribution: updated, bytesRead: scan.bytesRead };
 }
 
+function needsIdentityOrPaginationBackfill(
+  contribution: CodexFileContribution | undefined,
+  ambiguousSessionKeys: ReadonlySet<string>,
+): boolean {
+  if (!contribution) return false;
+  if (contribution.identityChecked !== true) return true;
+  return (
+    contribution.paginationChecked !== true &&
+    ambiguousSessionKeys.has(contribution.aggregate.session.sessionKey)
+  );
+}
+
+export function hasPendingPaginationBackfill(index: CodexIndexV3): boolean {
+  const ambiguousKeys = classifyCodexSessionDuplicates(index.files).ambiguousSessionKeys;
+  if (ambiguousKeys.size === 0) return false;
+  return Object.values(index.files).some(
+    (contribution) =>
+      contribution.identityChecked === true &&
+      contribution.paginationChecked !== true &&
+      ambiguousKeys.has(contribution.aggregate.session.sessionKey),
+  );
+}
+
 async function backfillIdentity(
   contribution: CodexFileContribution,
   entry: CodexRuntimeManifestEntry,
@@ -1872,11 +1925,12 @@ async function backfillIdentity(
   io: CodexIndexIo,
   onChunk?: () => Promise<void>,
 ): Promise<CodexFileContribution> {
-  if (contribution.identityChecked === true) {
+  if (contribution.identityChecked === true && contribution.paginationChecked === true) {
     return contribution;
   }
   const end = Math.min(entry.size, MAX_IDENTITY_BYTES);
   const pseudonymize = pseudonymizer(options.salt);
+  const pageKey = pseudonymousRolloutPageKey(options.salt, entry.absolutePath);
   let parserState = contribution.parserState;
   let result: CodexFileContribution | undefined;
   await scanCodexJsonlLines(
@@ -1885,30 +1939,39 @@ async function backfillIdentity(
     { offset: 0, discardingOversizedLine: false },
     end,
     (line) => {
+      if (result !== undefined) {
+        return;
+      }
       const entryObject = parseJsonObject(line);
       if (
-        result === undefined &&
         entryObject &&
         stringField(entryObject, 'type') === 'session_meta'
       ) {
-        parserState = parseCodexLine(
-          line,
-          parserState,
-          pseudonymize,
-        ).state;
-        const aggregate = cloneContribution(contribution).aggregate;
+        parserState = attachRolloutPageKey(
+          parseCodexLine(
+            line,
+            parserState,
+            pseudonymize,
+          ).state,
+          pageKey,
+        );
+        const aggregate: CodexFileAggregate = {
+          ...contribution.aggregate,
+          session: { ...contribution.aggregate.session },
+        };
         syncSession(aggregate, parserState);
         result = {
           ...contribution,
           parserState,
           aggregate,
           identityChecked: true,
+          paginationChecked: true,
         };
       }
     },
     onChunk,
   );
-  return result ?? { ...contribution, identityChecked: true };
+  return result ?? { ...contribution, identityChecked: true, paginationChecked: true };
 }
 
 /**
@@ -2102,7 +2165,6 @@ function reconcileLineageContributions(
     if (!contribution.lineage || (contribution.compression === 'zstd' && !contribution.compressionVerified)) {
       continue;
     }
-    const childTrace = traceFor(contribution);
     const parentKey = contribution.aggregate.session.parentSessionKey;
     const candidates = parentKey
       ? (parentCandidates.get(parentKey) ?? []).filter((parent) =>
@@ -2112,11 +2174,14 @@ function reconcileLineageContributions(
         )
       : [];
     let prefixEvents = 0;
-    for (const parent of candidates) {
-      prefixEvents = Math.max(
-        prefixEvents,
-        longestLineagePrefix(childTrace, traceFor(parent)),
-      );
+    if (candidates.length > 0) {
+      const childTrace = traceFor(contribution);
+      for (const parent of candidates) {
+        prefixEvents = Math.max(
+          prefixEvents,
+          longestLineagePrefix(childTrace, traceFor(parent)),
+        );
+      }
     }
     contribution.lineage.desiredPrefixEvents = prefixEvents;
     contribution.qualityFlags = uniqueFlags(
@@ -2126,6 +2191,9 @@ function reconcileLineageContributions(
   }
 
   for (const sameSession of parentCandidates.values()) {
+    if (sameSession.length < 2) {
+      continue;
+    }
     for (const contribution of sameSession) {
       const lineage = contribution.lineage;
       if (!lineage || !contribution.sourceArea) {
@@ -2171,6 +2239,9 @@ function reconcileLineageContributions(
   });
 
   for (const tree of treeCandidates.values()) {
+    if (tree.length < 2) {
+      continue;
+    }
     const ordered = [...tree].sort((left, right) =>
       depthFor(left) - depthFor(right) ||
       (left.aggregate.session.endedAt ?? Number.MAX_SAFE_INTEGER) -
@@ -2530,6 +2601,9 @@ function coverageFor(
     identity: {
       exactDuplicateFiles: deduplication.exactDuplicateFileKeys.size,
       ambiguousSessionGroups: deduplication.ambiguousSessionGroups,
+      ...(deduplication.paginatedSessionGroups > 0
+        ? { paginatedSessionGroups: deduplication.paginatedSessionGroups }
+        : {}),
       complete: deduplication.ambiguousSessionGroups === 0,
     },
     period: {
@@ -2570,15 +2644,14 @@ function recomputeDerivedIndex(
   reconcileLineage = true,
   requireCalendarProof = false,
 ): void {
-  const initialDeduplication = classifyCodexSessionDuplicates(index.files);
+  const deduplication = classifyCodexSessionDuplicates(index.files);
   if (reconcileLineage) {
     reconcileLineageContributions(
       index.files,
-      initialDeduplication.canonicalFileKeys,
+      deduplication.canonicalFileKeys,
     );
   }
   mergeCodexQuotaHistory(index);
-  const deduplication = classifyCodexSessionDuplicates(index.files);
   index.aggregate = recomputeAggregate(index.files, deduplication);
   index.coverage = coverageFor(
     index.files,
@@ -2651,8 +2724,9 @@ function isWarmNoOp(
   ) {
     return false;
   }
-  const canonical = classifyCodexSessionDuplicates(previous.files)
-    .canonicalFileKeys;
+  const initialDedup = classifyCodexSessionDuplicates(previous.files);
+  const canonical = initialDedup.canonicalFileKeys;
+  const ambiguousSessionKeys = initialDedup.ambiguousSessionKeys;
   const rollingDays = rollingHourlyDaySet(asOfDay);
   return manifest.files.every((entry) => {
     const contribution = previous.files[entry.fileKey];
@@ -2662,6 +2736,9 @@ function isWarmNoOp(
       contribution.offset === entry.size &&
       !contribution.discardingOversizedLine &&
       contribution.identityChecked === true &&
+      (!allowHistoricalBackfill ||
+        !ambiguousSessionKeys.has(contribution.aggregate.session.sessionKey) ||
+        contribution.paginationChecked === true) &&
       contribution.lineage?.appliedPrefixEvents ===
         contribution.lineage?.desiredPrefixEvents &&
       !contribution.lineageReconciliation &&
@@ -2912,12 +2989,15 @@ export async function updateCodexIndex(
     if (hasCurrentCompressionFailure(contribution, entry)) continue;
     if (
       contribution &&
-      (contribution.offset < entry.size ||
+      (contribution.offset !== entry.size ||
         contribution.discardingOversizedLine ||
         contribution.qualityFlags.includes('stale-file') ||
         contribution.qualityFlags.includes('stale-reset-required') ||
         compressedDraftNeedsRestart(contribution))
     ) {
+      if (contribution.offset > entry.size && !resetFlags.has(entry.fileKey)) {
+        resetFlags.set(entry.fileKey, 'truncated-jsonl');
+      }
       changedKeys.add(entry.fileKey);
     }
   }
@@ -3643,11 +3723,12 @@ export async function updateCodexIndex(
   reconcileLineageForCheckpoint = true;
   const identityPassStart = filePasses;
   const identityWork = allowHistoricalBackfill
-    ? manifest.files.sort(recentFirst)
+    ? [...manifest.files].sort(recentFirst)
     : [];
+  const ambiguousSessionKeys = classifyCodexSessionDuplicates(index.files).ambiguousSessionKeys;
   const pendingIdentity = identityWork.filter(
     (entry) => !hasCurrentCompressionFailure(index.files[entry.fileKey], entry) &&
-      index.files[entry.fileKey]?.identityChecked !== true,
+      needsIdentityOrPaginationBackfill(index.files[entry.fileKey], ambiguousSessionKeys),
   );
   if (options.filePassBatch && pendingIdentity.length > 1) {
     await cancelBeforePass();
@@ -3683,7 +3764,7 @@ export async function updateCodexIndex(
       break;
     }
     const contribution = index.files[entry.fileKey];
-    if (!contribution || contribution.identityChecked === true) {
+    if (!needsIdentityOrPaginationBackfill(contribution, ambiguousSessionKeys)) {
       continue;
     }
     await cancelBeforePass();
@@ -3917,13 +3998,16 @@ function sanitizeBuckets(value: unknown): Record<string, ProviderTokenCounts> {
 
 function sanitizeLabelBuckets(
   value: unknown,
+  kind: 'model' | 'effort',
 ): Record<string, ProviderTokenCounts> {
   if (!isRecord(value)) {
     return {};
   }
   const buckets: Record<string, ProviderTokenCounts> = {};
   for (const [key, tokens] of Object.entries(value)) {
-    const label = sanitizeCodexMetadataLabel(key) ?? 'unknown';
+    const label = (kind === 'model'
+      ? sanitizeCodexModelLabel(key)
+      : sanitizeCodexMetadataLabel(key)) ?? 'unknown';
     addTokens(bucket(buckets, label), sanitizeTokens(tokens));
   }
   return buckets;
@@ -3934,8 +4018,8 @@ function sanitizeProviderAggregate(value: unknown): CodexProviderAggregate {
   return {
     total: sanitizeTokens(record.total),
     byDay: sanitizeBuckets(record.byDay),
-    byModel: sanitizeLabelBuckets(record.byModel),
-    byEffort: sanitizeLabelBuckets(record.byEffort),
+    byModel: sanitizeLabelBuckets(record.byModel, 'model'),
+    byEffort: sanitizeLabelBuckets(record.byEffort, 'effort'),
   };
 }
 
@@ -4009,6 +4093,47 @@ function sanitizeTokenSnapshotSignatures(
   return found ? signatures : undefined;
 }
 
+function sanitizePaginationMeta(value: unknown): CodexPaginationMeta | undefined {
+  if (!isRecord(value) || value.mode !== 'paginated') {
+    return undefined;
+  }
+  const pageKey = sanitizePseudonymousIdentityKey(value.pageKey);
+  const hasAnyBase =
+    value.baseThreadKey !== undefined ||
+    value.endOrdinalExclusive !== undefined ||
+    value.endByteOffset !== undefined;
+  if (hasAnyBase) {
+    const baseThreadKey = sanitizePseudonymousIdentityKey(value.baseThreadKey);
+    const endOrdinalExclusive = optionalNumber(value.endOrdinalExclusive);
+    const endByteOffset = optionalNumber(value.endByteOffset);
+    if (
+      !baseThreadKey ||
+      endOrdinalExclusive === undefined ||
+      !Number.isSafeInteger(endOrdinalExclusive) ||
+      endOrdinalExclusive < 0 ||
+      endByteOffset === undefined ||
+      !Number.isSafeInteger(endByteOffset) ||
+      endByteOffset < 0
+    ) {
+      return undefined;
+    }
+    return {
+      mode: 'paginated',
+      ...(pageKey ? { pageKey } : {}),
+      baseThreadKey,
+      endOrdinalExclusive,
+      endByteOffset,
+    };
+  }
+  if (!pageKey) {
+    return undefined;
+  }
+  return {
+    mode: 'paginated',
+    pageKey,
+  };
+}
+
 function sanitizeParserState(value: unknown, fileKey: string): CodexParserState {
   const record = isRecord(value) ? value : {};
   const verifiedFileKey =
@@ -4018,10 +4143,11 @@ function sanitizeParserState(value: unknown, fileKey: string): CodexParserState 
   const parentSessionKey = sanitizePseudonymousIdentityKey(
     record.parentSessionKey,
   );
+  const pagination = sanitizePaginationMeta(record.pagination);
   const treeKey = sanitizePseudonymousIdentityKey(record.treeKey);
   const projectKey = sanitizePseudonymousIdentityKey(record.projectKey);
   const agentNickname = sanitizeCodexMetadataLabel(record.agentNickname);
-  const model = sanitizeCodexMetadataLabel(record.model);
+  const model = sanitizeCodexModelLabel(record.model);
   const effort = sanitizeCodexMetadataLabel(record.effort);
   const highWater = isRecord(record.highWater)
     ? {
@@ -4039,12 +4165,13 @@ function sanitizeParserState(value: unknown, fileKey: string): CodexParserState 
     record.previousSnapshotSignature,
   );
   return {
-    schemaVersion: 4,
+    schemaVersion: CODEX_PARSER_SCHEMA_VERSION,
     fileKey,
     sessionKey,
     ...(treeKey ? { treeKey } : {}),
     identityLocked: record.identityLocked === true,
     ...(parentSessionKey ? { parentSessionKey } : {}),
+    ...(pagination ? { pagination } : {}),
     ...(projectKey ? { projectKey } : {}),
     ...(optionalString(record.projectName)
       ? { projectName: optionalString(record.projectName) }
@@ -4109,8 +4236,8 @@ function sanitizePeriod(value: unknown): CodexFilePeriodIndex | undefined {
       }
       return [[key, {
         total: sanitizeTokens(rawSlice.total),
-        byModel: sanitizeLabelBuckets(rawSlice.byModel),
-        byEffort: sanitizeLabelBuckets(rawSlice.byEffort),
+        byModel: sanitizeLabelBuckets(rawSlice.byModel, 'model'),
+        byEffort: sanitizeLabelBuckets(rawSlice.byEffort, 'effort'),
         structural: sanitizeStructural(rawSlice.structural),
         ...(optionalNumber(rawSlice.firstObservedAt) !== undefined
           ? { firstObservedAt: optionalNumber(rawSlice.firstObservedAt) }
@@ -4147,7 +4274,7 @@ function sanitizeHourlySlices(
       }
       return [[hour, {
         total: sanitizeTokens(rawSlice.total),
-        byModel: sanitizeLabelBuckets(rawSlice.byModel),
+        byModel: sanitizeLabelBuckets(rawSlice.byModel, 'model'),
       }]];
     }),
   );
@@ -4318,7 +4445,7 @@ function sanitizeHourProofMigration(
       !Number.isSafeInteger(value.prefixEvents) || (value.prefixEvents as number) < 0 ||
       !Number.isSafeInteger(value.tokenEventsSeen) ||
       (value.tokenEventsSeen as number) < 0 ||
-      !isRecord(value.parserState) || value.parserState.schemaVersion !== 4 ||
+      !isRecord(value.parserState) || value.parserState.schemaVersion !== CODEX_PARSER_SCHEMA_VERSION ||
       value.parserState.fileKey !== fileKey) return undefined;
   const proof = sanitizeCodexHourProof({
     version: value.version,
@@ -4452,6 +4579,9 @@ function sanitizeSession(
   const parentSessionKey =
     sanitizePseudonymousIdentityKey(session.parentSessionKey) ??
     sanitizePseudonymousIdentityKey(parserState.parentSessionKey);
+  const pagination =
+    sanitizePaginationMeta(session.pagination) ??
+    sanitizePaginationMeta(parserState.pagination);
   const projectKey =
     sanitizePseudonymousIdentityKey(session.projectKey) ??
     sanitizePseudonymousIdentityKey(parserState.projectKey);
@@ -4459,6 +4589,7 @@ function sanitizeSession(
   return {
     sessionKey,
     ...(parentSessionKey ? { parentSessionKey } : {}),
+    ...(pagination ? { pagination } : {}),
     ...(projectKey ? { projectKey } : {}),
     ...(optionalString(session.projectName)
       ? { projectName: optionalString(session.projectName) }
@@ -4487,8 +4618,8 @@ function sanitizeFileAggregate(
   return {
     total: sanitizeTokens(aggregate.total),
     byDay: sanitizeBuckets(aggregate.byDay),
-    byModel: sanitizeLabelBuckets(aggregate.byModel),
-    byEffort: sanitizeLabelBuckets(aggregate.byEffort),
+    byModel: sanitizeLabelBuckets(aggregate.byModel, 'model'),
+    byEffort: sanitizeLabelBuckets(aggregate.byEffort, 'effort'),
     session: sanitizeSession(aggregate.session, parserState),
     structural: sanitizeStructural(aggregate.structural),
     ...(period ? { period } : {}),
@@ -4627,6 +4758,10 @@ function sanitizeCoverage(value: unknown): CodexIndexCoverage {
         0,
         finiteNumber(identity.ambiguousSessionGroups),
       ),
+      ...(optionalNumber(identity.paginatedSessionGroups) !== undefined &&
+        Math.floor(optionalNumber(identity.paginatedSessionGroups)!) > 0
+        ? { paginatedSessionGroups: Math.floor(optionalNumber(identity.paginatedSessionGroups)!) }
+        : {}),
       complete: identity.complete !== false,
     },
     period: {
@@ -4671,6 +4806,7 @@ function markLineageRescanRequired(index: CodexIndexV3): CodexIndexV3 {
       ['stale-reset-required'],
     );
     contribution.identityChecked = false;
+    contribution.paginationChecked = false;
   }
   index.aggregate = emptyAggregate();
   index.coverage.indexedFiles = 0;
@@ -4678,6 +4814,7 @@ function markLineageRescanRequired(index: CodexIndexV3): CodexIndexV3 {
   index.coverage.complete = false;
   index.coverage.identity.exactDuplicateFiles = 0;
   index.coverage.identity.ambiguousSessionGroups = 0;
+  delete index.coverage.identity.paginatedSessionGroups;
   index.coverage.identity.complete = false;
   for (const range of [
     index.coverage.period.last7Days,
@@ -4738,6 +4875,7 @@ function sanitizeFileContribution(
   value: unknown,
   offsetOverride?: number,
   discardingOverride?: boolean,
+  slimDuplicateLimit = false,
 ): CodexFileContribution {
   const contribution = isRecord(value) ? value : {};
   const fileKey = key;
@@ -4755,8 +4893,8 @@ function sanitizeFileContribution(
   }
   const parserState = sanitizeParserState(contribution.parserState, fileKey);
   const safeOffset = offsetOverride ?? Math.max(0, finiteNumber(contribution.offset));
-  const limit = sanitizeLimit(contribution.limit);
   const limits = sanitizeLimits(contribution.limits);
+  const limit = sanitizeLimit(contribution.limit) ?? (limits?.primary ? sanitizeLimit(limits.primary) : undefined);
   const quotaHistory = sanitizeCodexQuotaHistory(
     contribution.quotaHistory,
     CODEX_FILE_QUOTA_HISTORY_LIMIT,
@@ -4859,13 +4997,19 @@ function sanitizeFileContribution(
     ...(lineage ? { lineage } : {}),
     ...(lineageReconciliation ? { lineageReconciliation } : {}),
     aggregate,
-    ...(limit ? { limit } : {}),
+    ...(limit && !(slimDuplicateLimit && limits?.primary &&
+      JSON.stringify(limit) === JSON.stringify(limits.primary))
+      ? { limit }
+      : {}),
     ...(limits ? { limits } : {}),
     ...(quotaHistory.length > 0 ? { quotaHistory } : {}),
     qualityFlags: uniqueFlags(sanitizeQualityFlags(contribution.qualityFlags),
       contribution.compression !== undefined && contribution.compression !== 'zstd' ? ['stale-reset-required'] : []),
     ...(typeof contribution.identityChecked === 'boolean'
       ? { identityChecked: contribution.identityChecked }
+      : {}),
+    ...(typeof contribution.paginationChecked === 'boolean'
+      ? { paginationChecked: contribution.paginationChecked }
       : {}),
     ...(periodMigration ? { periodMigration } : {}),
     ...(todayMigration ? { todayMigration } : {}),
@@ -4874,25 +5018,33 @@ function sanitizeFileContribution(
   };
 }
 
-function sanitizeIndexV2(value: unknown): CodexIndexV3 {
+function sanitizeIndexV2(
+  value: unknown,
+  slimDuplicateLimits = false,
+): CodexIndexV3 {
   const index = isRecord(value) ? value : {};
   const rawFiles = isRecord(index.files) ? index.files : {};
   const coverage = sanitizeCoverage(index.coverage);
   const files = Object.fromEntries(
     Object.entries(rawFiles).map(([key, contribution]) => [
       key,
-      sanitizeFileContribution(key, contribution),
+      sanitizeFileContribution(key, contribution, undefined, undefined, slimDuplicateLimits),
     ]),
   );
+  const rollingDays = rollingHourlyDaySet(coverage.today.day);
   for (const contribution of Object.values(files)) {
-    if (
-      contribution.aggregate.today &&
-      (
+    if (contribution.aggregate.today) {
+      const mismatched =
         contribution.aggregate.today.day !== coverage.today.day ||
-        contribution.aggregate.today.timeZone !== coverage.today.timeZone
-      )
-    ) {
-      delete contribution.aggregate.today;
+        contribution.aggregate.today.timeZone !== coverage.today.timeZone;
+      const hasRollingDay = Object.keys(contribution.aggregate.period?.days ?? {})
+        .some((day) => rollingDays.has(day));
+      const hasTodayData =
+        Object.keys(contribution.aggregate.today.hours ?? {}).length > 0 ||
+        Object.keys(contribution.aggregate.today.days ?? {}).length > 0;
+      if (mismatched || (!hasRollingDay && !hasTodayData)) {
+        delete contribution.aggregate.today;
+      }
     }
     if (
       contribution.todayMigration &&
@@ -4920,11 +5072,11 @@ function sanitizeIndexV2(value: unknown): CodexIndexV3 {
   };
 }
 
-function requiresTokenSemanticsRescan(index: CodexIndexV3): boolean {
+function requiresParserSemanticsRescan(index: CodexIndexV3): boolean {
   return Object.values(index.files).some((contribution) =>
     !isRecord(contribution) ||
     !isRecord(contribution.parserState) ||
-    contribution.parserState.schemaVersion !== 4
+    contribution.parserState.schemaVersion !== CODEX_PARSER_SCHEMA_VERSION
   );
 }
 
@@ -4954,14 +5106,16 @@ export function normalizeCodexIndex(parsed: unknown): CodexIndexV3 | null {
     return migrateIndexV2(parsed);
   }
   if (isIndexV3(parsed)) {
-    const needsTokenSemanticsRescan = requiresTokenSemanticsRescan(parsed);
+    const needsParserSemanticsRescan = requiresParserSemanticsRescan(parsed);
     const sanitized = sanitizeIndexV2(parsed);
-    return needsTokenSemanticsRescan
+    return needsParserSemanticsRescan
       ? markLineageRescanRequired(sanitized)
       : sanitized;
   }
   return null;
 }
+
+const MAX_CODEX_INDEX_BYTES = 256 * 1024 * 1024;
 
 export async function loadCodexIndex(
   indexPath: string,
@@ -4970,7 +5124,27 @@ export async function loadCodexIndex(
 ): Promise<CodexIndexV3> {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(await readFile(indexPath, 'utf8'));
+    const stat = await lstat(indexPath);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_CODEX_INDEX_BYTES) {
+      throw new Error('Refusing to load non-regular or oversized Codex index');
+    }
+    const handle = await open(indexPath, 'r');
+    let raw: string;
+    try {
+      const opened = await handle.stat();
+      if (
+        !opened.isFile() ||
+        opened.dev !== stat.dev ||
+        opened.ino !== stat.ino ||
+        opened.size > MAX_CODEX_INDEX_BYTES
+      ) {
+        throw new Error('Refusing to load replaced or oversized Codex index');
+      }
+      raw = await handle.readFile('utf8');
+    } finally {
+      await handle.close();
+    }
+    parsed = JSON.parse(raw);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return createEmptyCodexIndex(timeZone);
     if (error instanceof SyntaxError) {
@@ -4995,12 +5169,13 @@ export async function saveCodexIndexAtomic(
   const temporaryPath = `${indexPath}.tmp-${process.pid}-${randomUUID()}`;
   let handle: Awaited<ReturnType<typeof open>> | undefined;
   try {
-    handle = await open(temporaryPath, 'w', 0o600);
-    await handle.writeFile(JSON.stringify(sanitizeIndexV2(index)), 'utf8');
+    handle = await open(temporaryPath, 'wx', 0o600);
+    await handle.writeFile(JSON.stringify(sanitizeIndexV2(index, true)), 'utf8');
     await handle.sync();
     await handle.close();
     handle = undefined;
     await rename(temporaryPath, indexPath);
+    void sweepOrphanedStorageArtifacts(path.dirname(indexPath)).catch(() => undefined);
   } catch (error) {
     await handle?.close().catch(() => undefined);
     await unlink(temporaryPath).catch(() => undefined);

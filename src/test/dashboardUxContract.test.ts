@@ -92,7 +92,8 @@ test('ready handshake synchronizes a valid restored tab without recording an ach
   assert.equal(p.webviewClientReady, true);
   assert.equal(actions, 0, 'restoring UI is not a fresh gallery visit');
   await handler({ command: 'localDataClientReady', provider: 'codex', activeTab: 'month', documentId: p.dashboardDocumentId });
-  assert.equal(p.currentTab, 'month');
+  assert.equal(p.currentTab, 'overview');
+  assert.equal(p.globalTimeRange, '30d');
   assert.equal(actions, 0);
   assert.equal(ready, 2);
 });
@@ -115,12 +116,12 @@ test('ready and tab messages reject unknown tabs, a different provider and disab
     { command: 'tabChanged', tab: 'branches' },
   ]) await handler({ ...message, documentId: p.dashboardDocumentId });
   assert.equal(p.webviewClientReady, false);
-  assert.equal(p.currentTab, 'today');
+  assert.equal(p.currentTab, 'overview');
   assert.equal(ready, 0);
   p.settings = { get: (key: string, fallback: unknown) => key === 'enableAchievements' ? false : fallback };
   await handler({ command: 'localDataClientReady', provider: 'codex', activeTab: 'achievements', documentId: p.dashboardDocumentId });
   await handler({ command: 'tabChanged', tab: 'achievements', documentId: p.dashboardDocumentId });
-  assert.equal(p.currentTab, 'today');
+  assert.equal(p.currentTab, 'overview');
   assert.equal(p.webviewClientReady, false);
   assert.equal(actions, 0);
 });
@@ -141,8 +142,8 @@ test('retired document ready and tab messages cannot revive a replacement docume
   const p = provider();
   await new Promise<void>(resolve => setImmediate(resolve));
   const retiredId = p.dashboardDocumentId;
-  p.renewDashboardDocument("<script>var __ccuDocumentId = '" + retiredId + "';</script>");
-  p.currentTab = 'today'; p.webviewClientReady = false;
+  p.renewDashboardDocument('<script type="application/json" id="ccu-bootstrap">{"documentId":"' + retiredId + '"}</script>');
+  p.currentTab = 'overview'; p.webviewClientReady = false;
   let actions = 0, ready = 0;
   p.recordAchievementFeature = () => { actions++; };
   p.onLocalDataClientReady = () => { ready++; };
@@ -150,7 +151,7 @@ test('retired document ready and tab messages cannot revive a replacement docume
     await handler({ command: 'localDataClientReady', provider: 'claude', activeTab: 'achievements', documentId });
     await handler({ command: 'tabChanged', tab: 'achievements', documentId });
   }
-  assert.equal(p.currentTab, 'today');
+  assert.equal(p.currentTab, 'overview');
   assert.equal(p.webviewClientReady, false);
   assert.equal(actions, 0); assert.equal(ready, 0);
   await handler({ command: 'localDataClientReady', provider: 'claude', activeTab: 'achievements', documentId: p.dashboardDocumentId });
@@ -373,13 +374,18 @@ test('Codex directory recovery remains visible to both providers after unavailab
   assert.match(p.renderSettingsPanel('claude'), /codex\.dataDirectory/);
 });
 
-test('unchanged dashboard renders reuse hidden data panels, but record and display changes invalidate them', () => {
+test('unchanged dashboard renders skip hidden data panels and reuse active cached panels until inputs change', () => {
   const p = provider();
   p.todayData = { totalInputTokens: 1 };
   p.panel = undefined;
   for (const name of ['renderTodayData', 'renderMonthData', 'renderSessionData', 'renderProjectData', 'renderBranchData', 'renderWorkflowData']) p[name] = () => '';
   let allTimeRenders = 0;
   p.renderAllTimeData = () => '<p>history-' + (++allTimeRenders) + '</p>';
+  p.currentTab = 'today';
+  p.getMainContent();
+  p.getMainContent();
+  assert.equal(allTimeRenders, 0, 'hidden All Time panel must not render while Today is active');
+  p.currentTab = 'all';
   p.getMainContent();
   p.getMainContent();
   assert.equal(allTimeRenders, 1);
@@ -570,7 +576,8 @@ test('production coordinator minute-spaced polls preserve accepted previews with
   const preview = posted.find((m) => m.command === 'shareCardResult')!;
   assert.ok(preview.previewId);
   const methods = ['renderTodayData', 'renderMonthData', 'renderAllTimeData',
-    'renderSessionData', 'renderProjectData', 'renderBranchData', 'renderWorkflowData', 'buildShareCardSvgFor'];
+    'renderSessionData', 'renderProjectData', 'renderBranchData', 'renderWorkflowData',
+    'renderContentData', 'renderAchievementData', 'renderSettingsPanel', 'buildShareCardSvgFor'];
   let renders = 0, todayRenders = 0;
   for (const name of methods) {
     const original = p[name];
@@ -606,12 +613,9 @@ test('production coordinator minute-spaced polls preserve accepted previews with
   for (let minute = 0; minute < 2; minute++) {
     restoreClock(); now += 60_000; restoreClock = freezeClock(now);
     await e.refreshData(false, 'poll');
-    // Fork divergence: the fork's This Week, This Month and All Time "Usage
-    // tracking" cards reuse their per-scope memo across the hour boundary, so
-    // only the rolling-week attribution panel rescans, as upstream expects.
-    assert.equal(attributionCalculations, 1, 'hourly Content expiration runs once, not on every minute');
-    assert.deepEqual(attributionScopes, ['week'], 'Today and the dated cards survive the hour boundary');
-    assert.equal(renders, 6, 'only the first poll after the hour rebuilds hidden history');
+    assert.equal(attributionCalculations, 0, 'hidden Content tab must not scan records at the hour boundary');
+    assert.deepEqual(attributionScopes, [], 'Today attribution survives the hour boundary without hidden-tab scans');
+    assert.equal(renders, 0, 'hour rollover while viewing Today must trigger 0 hidden-panel renders');
     assert.equal(p.shareCardPreviewCache.previewId, preview.previewId);
   }
   assert.equal(posted.filter((m) => m.command === 'dashboardDataPatch').length, 0);
@@ -796,12 +800,12 @@ test('the Claude week tab survives a live patch and a reload while Codex never k
   p.allRecords = [];
   p.todayData = p.rolling30DayData = p.allTimeData = weekUsage;
   p.updateWebview();
-  await handler({ command: 'localDataClientReady', provider: 'claude', activeTab: 'today', documentId: p.dashboardDocumentId });
+  await handler({ command: 'localDataClientReady', provider: 'claude', activeTab: 'overview', documentId: p.dashboardDocumentId });
   await handler({ command: 'tabChanged', tab: 'week', documentId: p.dashboardDocumentId });
   assert.equal(p.currentTab, 'week', 'selecting This Week reaches the host');
   const livePatchTab = async (totalCost: number) => {
     posted.length = 0;
-    p.todayData = { ...weekUsage, totalCost };
+    p.weekData = { ...weekUsage, totalCost };
     p.updateWebview();
     await new Promise<void>(resolve => setImmediate(resolve));
     return posted.find((message) => message.command === 'dashboardDataPatch')?.tab;
@@ -815,13 +819,13 @@ test('the Claude week tab survives a live patch and a reload while Codex never k
 
   await handler({ command: 'providerChanged', provider: 'codex', tab: 'week' });
   assert.equal(p.currentProvider, 'codex');
-  assert.equal(p.currentTab, 'today', 'Codex has no week tab');
+  assert.equal(p.currentTab, 'overview', 'Codex has no week tab');
   p.webviewClientReady = false;
   for (const message of [
     { command: 'tabChanged', tab: 'week' },
     { command: 'localDataClientReady', provider: 'codex', activeTab: 'week' },
   ]) await handler({ ...message, documentId: p.dashboardDocumentId });
-  assert.equal(p.currentTab, 'today');
+  assert.equal(p.currentTab, 'overview');
   assert.equal(p.webviewClientReady, false);
   await handler({ command: 'providerChanged', provider: 'claude', tab: 'week' });
   assert.equal(p.currentTab, 'week', 'switching back to Claude may request week');
@@ -864,7 +868,7 @@ test('Settings renders the local data panel and answers its inventory request', 
   const html = p.renderSettingsPanel('claude');
   assert.match(html, /<h3 id="localDataTitle">/);
   assert.match(html, /<tbody id="localDataInventoryBody">/);
-  assert.match(html, /onclick="requestLocalDataInventory\(\)"/);
+  assert.match(html, /data-action="requestLocalDataInventory"/);
   const inventory = { schemaVersion: 1, generatedAt: 1, rows: [], quotaScopes: [], exclusions: ['provider logs'] };
   let summary: unknown;
   p.onRequestLocalDataInventory = async (client: unknown) => { summary = client; return inventory; };
@@ -878,7 +882,7 @@ test('Settings renders the local data panel and answers its inventory request', 
 });
 
 test('an inventory refresh keeps the selected quota scope while it still exists', () => {
-  const script: string = provider().getScript();
+  const script = fs.readFileSync(path.resolve(__dirname, '../../src/webview/client/dashboardRuntime.js'), 'utf8');
   const start = script.indexOf('function ccuRenderLocalDataInventory(inventory) {');
   assert.ok(start >= 0);
   const options: any[] = [];
@@ -926,13 +930,13 @@ test('the local data panel has its own copy in every UI locale', () => {
   const language = I18n.getCurrentLanguage();
   const panels = new Map<string, string>();
   try {
-    for (const locale of ['en', 'de-DE', 'zh-TW', 'zh-CN', 'ja', 'ko', 'pt-BR', 'id'] as const) {
+    for (const locale of ['en', 'de-DE', 'zh-TW', 'zh-CN', 'ja', 'ko', 'pt-BR', 'id', 'tr', 'fr'] as const) {
       I18n.setLanguage(locale);
-      panels.set(locale, p.renderLocalDataControls());
+      panels.set(locale, p.renderSettingsPanel('claude'));
     }
   } finally { I18n.setLanguage(language); }
   const titles = [...panels.values()].map((html) => /<h3 id="localDataTitle">([^<]*)<\/h3>/.exec(html)?.[1]);
-  assert.equal(new Set(titles).size, 8, titles.join(' | '));
+  assert.equal(new Set(titles).size, 10, titles.join(' | '));
   for (const [locale, html] of panels) {
     if (locale === 'en') continue;
     for (const english of ['Refresh inventory', 'Clear advice data', 'Reset UI state', 'Safe clearing and rebuild']) {
@@ -941,12 +945,14 @@ test('the local data panel has its own copy in every UI locale', () => {
   }
 });
 
-test('the dashboard panel may load local resources only from the bundled badge directory', () => {
-  provider();
+test('the dashboard panel may load local resources only from the bundled asset directories', () => {
+  const extensionPath = path.resolve(__dirname, '../..');
+  new UsageWebviewProvider({ extensionPath, globalState: { get: () => undefined, update: async () => undefined } } as any).show();
   const roots = panelOptions.localResourceRoots.map((uri: { fsPath: string }) => uri.fsPath);
-  assert.deepEqual(roots, [path.resolve(__dirname, '../../assets/achievements')]);
+  const badges = path.join(extensionPath, 'assets', 'achievements');
+  assert.deepEqual(roots, [path.join(extensionPath, 'out', 'webview-assets'), badges]);
   for (const id of Object.keys(ACHIEVEMENT_IMAGE_FILES)) {
-    assert.equal(path.dirname(achievementImagePath(id as keyof typeof ACHIEVEMENT_IMAGE_FILES)), roots[0], id);
+    assert.equal(path.dirname(achievementImagePath(id as keyof typeof ACHIEVEMENT_IMAGE_FILES)), badges, id);
   }
 });
 
@@ -958,4 +964,108 @@ test('clearQuota withdraws the previous account quota that a failed fetch keeps'
   assert.notEqual(p.usageLimits, null, 'a failed fetch keeps the last value');
   p.clearQuota();
   assert.equal(p.usageLimits, null);
+});
+
+test('time range accepts only current-document civil dates and preserves the selected domain', async () => {
+  const p = provider();
+  p.currentTab = 'sessions';
+  const documentId = p.dashboardDocumentId;
+  p.updateWebview = () => undefined;
+  const range = { kind: 'custom', startDate: '2026-02-28', endDate: '2026-03-02' };
+  for (const message of [
+    { documentId: 'stale', timeRange: range },
+    { documentId, timeRange: { ...range, startDate: '2026-02-29' } },
+    { documentId, timeRange: { ...range, startDate: '2026-03-03' } },
+  ]) await handler({ command: 'setTimeRange', ...message });
+  assert.equal(p.globalTimeRange, 'today');
+
+  await handler({ command: 'setTimeRange', documentId, timeRange: range });
+  assert.deepEqual(p.globalTimeRange, range);
+  assert.deepEqual(p.uiStateMirror?.timeRange, range);
+  assert.equal(p.currentTab, 'sessions');
+
+  await handler({ command: 'openTab', documentId, tab: 'branches' });
+  assert.equal(p.currentTab, 'workspaces');
+  assert.equal(p.workspaceTab, 'branches');
+  assert.deepEqual(p.globalTimeRange, range);
+  await handler({ command: 'openTab', documentId, tab: 'month' });
+  assert.equal(p.currentTab, 'overview');
+  assert.equal(p.globalTimeRange, '30d');
+});
+
+test('a failed share preview retires its previous export and distinguishes missing records', async () => {
+  const p = provider();
+  const cfg = { range: 'last30', scope: 'all', sections: {} };
+  p.buildShareCardSvgFor = () => '<svg>accepted</svg>';
+  await handler({ command: 'buildShareCard', ...cfg });
+  const prior = posted.find(m => m.command === 'shareCardResult')!;
+  p.buildShareCardSvgFor = () => { throw new Error('private details'); };
+  await handler({ command: 'buildShareCard', ...cfg, requestId: 2 });
+  assert.equal(posted.find(m => m.requestId === 2)?.error, I18n.sharingWorkspace.cardBuildFailed);
+  await handler({ command: 'exportShareCard', ...cfg, previewId: prior.previewId });
+  assert.equal(saveDialogs, 0);
+  p.allRecords = [];
+  await handler({ command: 'buildShareCard', ...cfg, requestId: 3 });
+  assert.equal(posted.find(m => m.requestId === 3)?.error, I18n.sharingWorkspace.noClaudeData);
+});
+
+test('share card saving uses localized actions and reports a failed open separately from an export failure', async t => {
+  const p = provider();
+  const locale = I18n.getLocale();
+  t.after(() => I18n.setLanguage(locale as Parameters<typeof I18n.setLanguage>[0]));
+  I18n.setLanguage('zh-CN');
+  const dialog = t.mock.method(vscode.window, 'showSaveDialog');
+  const info = t.mock.method(vscode.window, 'showInformationMessage', async (_text: string, open: string) => open);
+  const errors = t.mock.method(vscode.window, 'showErrorMessage');
+  t.mock.method(vscode.commands, 'executeCommand', async () => { throw new Error('private details'); });
+  p.buildShareCardSvgFor = () => '<svg>accepted</svg>';
+  await handler({ command: 'buildShareCard' });
+  const preview = posted.find(m => m.command === 'shareCardResult')!;
+  await handler({ command: 'exportShareCard', previewId: preview.previewId });
+  assert.deepEqual(writes, [preview.svg]);
+  assert.equal((dialog.mock.calls[0].arguments as any)[0].saveLabel, '导出 SVG');
+  assert.deepEqual(info.mock.calls[0].arguments, ['SVG 已保存。', '打开文件']);
+  assert.deepEqual(errors.mock.calls[0].arguments, ['文件已保存，无法自动打开。']);
+});
+
+test('empty and failed dashboards can open directory settings or retry without provider data', async (t) => {
+  const p = provider();
+  const directories = ['dataDirectory', 'codex.dataDirectory', 'antigravity.dataDirectory'];
+  p.settings = {
+    snapshot: () => SETTINGS.filter(d => directories.includes(d.key)).map(d => ({ ...d, value: '' })),
+    get: (_k: string, fallback: unknown) => fallback,
+  };
+  const commands: string[] = [];
+  t.mock.method(vscode.commands, 'executeCommand', async (command: string) => {
+    commands.push(command);
+    if (command === 'claudeCodeUsage.openSettings') p.show('settings');
+  });
+  for (const error of [undefined, I18n.t.statusBar.refreshFailed]) {
+    p.currentTab = 'overview';
+    p.updateData(null, null, null, null, [], [], [], error);
+    const body = p.panel.webview.html.split('<body>')[1].split('<script')[0];
+    assert.match(body, /data-action="refresh"/);
+    assert.match(body, /data-action="openSettings"/);
+    if (error) assert.ok(body.includes(error));
+    else {
+      assert.match(body, /Claude Code.*Codex.*Antigravity/);
+      assert.ok(!body.includes(I18n.t.popup.noDataMessage));
+    }
+    await handler({ command: 'refresh' });
+    await handler({ command: 'openSettings' });
+    assert.deepEqual(commands.splice(0), ['claudeCodeUsage.refresh', 'claudeCodeUsage.openSettings']);
+    assert.equal(p.currentTab, 'settings');
+    for (const key of directories) assert.ok(p.panel.webview.html.includes('data-setting-key="' + key + '"'), key);
+  }
+});
+
+test('first refresh failure never claims to preserve data until a source has a successful refresh', () => {
+  const p = provider();
+  for (const source of ['claude', 'codex', 'antigravity']) {
+    p.updateRefreshState(source, { failed: true });
+    assert.equal(p.refreshStateText(source), I18n.t.statusBar.refreshFailed);
+    p.updateRefreshState(source, { failed: true, lastSuccessfulAt: 1_000 });
+    assert.ok(p.refreshStateText(source).includes(I18n.dashboardFeedback.lastSuccess));
+    assert.ok(p.refreshStateText(source).includes(I18n.dashboardFeedback.refreshFailed));
+  }
 });

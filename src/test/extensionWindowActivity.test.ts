@@ -11,6 +11,7 @@ import {
   WindowActivityGate,
 } from '../refreshPolicy';
 import { createClaudeUsageIndex, updateClaudeUsageIndex } from '../claudeIncrementalIndex';
+import { claudeIndexStoragePath, loadClaudeIndex } from '../claudeIndexStorage';
 import {
   beginBackgroundWork,
   createBackgroundWorkState,
@@ -565,6 +566,127 @@ test('real paused host routes worker tail proof through the facade into shared u
     await provider?.dispose(); I18n.setTimezone(previousZone);
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+for (const paused of [false, true]) test(`Codex follower verifies achievement evidence once and after revocation (paused=${paused})`, async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ccu-codex-peer-proof-'));
+  const home = path.join(root, 'home'), sessions = path.join(home, 'sessions');
+  const previousZone = I18n.getTimezone();
+  const { CodexProvider } = require('../providers/codex/codexProvider') as typeof import('../providers/codex/codexProvider');
+  const { UsageWebviewProvider } = require('../webview');
+  const options = { enabled: true, codexHome: home, indexPath: path.join(root, 'index.json'),
+    salt: 'synthetic-peer-proof', timeZone: 'UTC', allowAchievementHourProof: true };
+  const peer = new CodexProvider(options), local = new CodexProvider(options);
+  t.after(async () => {
+    I18n.setTimezone(previousZone);
+    await Promise.all([peer.dispose(), local.dispose()]);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  I18n.setTimezone('UTC');
+  fs.mkdirSync(sessions, { recursive: true });
+  const log = path.join(sessions, 'fixture.jsonl');
+  const addUsage = (output: number) => fs.appendFileSync(log, JSON.stringify({
+    timestamp: new Date().toISOString(), type: 'event_msg', payload: { type: 'token_count',
+      info: { total_token_usage: { input_tokens: 100_000, output_tokens: output, total_tokens: 100_000 + output } } },
+  }) + '\n');
+  fs.writeFileSync(log, [
+    { type: 'session_meta', payload: { id: 'synthetic' } },
+    { type: 'turn_context', payload: { model: 'gpt-6.1-astra', effort: 'max' } },
+    { timestamp: new Date(Date.now() - 86_400_000).toISOString(), type: 'event_msg', payload: { type: 'token_count',
+      info: { total_token_usage: { input_tokens: 100_000, output_tokens: 1_000_000, total_tokens: 1_100_000 } } } },
+  ].map(row => JSON.stringify(row)).join('\n') + '\n');
+  assert.equal((await peer.refresh('foreground')).outcome, 'success');
+  const { extension, config } = coordinatorHarness(!paused);
+  Object.assign(config, { codexDataDirectory: home, timezone: 'UTC', enableAchievements: true });
+  const owner = new UsageWebviewProvider({});
+  owner.settings = { get: (key: string) => config[key] };
+  owner.providerAvailability = { claude: false, codex: false, codexData: false, antigravity: false };
+  extension.webviewProvider = owner;
+  extension.providerRefreshStates.antigravity = { failed: false };
+  extension.codexProvider = local;
+  const refresh = t.mock.method(local, 'refresh');
+  const adopt = t.mock.method(local, 'adoptPersistedSnapshot');
+  const panels = t.mock.method(owner, 'updateProviderData');
+  await extension.runCodexRefresh('startup');
+  assert.equal(refresh.mock.callCount(), 1, 'a display checkpoint alone cannot establish a local baseline');
+  assert.equal((await refresh.mock.calls[0].result)?.diagnostic?.bodyReads, 0);
+  const accepted = owner.acceptedCodexAchievement;
+  assert.equal(accepted?.view.currentManifestVerified, true);
+  for (const domain of ['codex-lineage', 'codex-tokens', 'codex-calendar', 'combined-usage', 'combined-calendar']) {
+    assert.equal(owner.achievementEvidenceStates[domain], 'ready', domain);
+  }
+  if (paused) {
+    assert.equal(panels.mock.callCount(), 1);
+    assert.equal(owner.codexView?.currentManifestVerified, true, 'the one startup delivery waits for local proof');
+  }
+
+  // Simulate a peer renewing the unchanged index after the local verification.
+  const renew = () => {
+    const now = new Date(Date.now() - 3_000);
+    fs.utimesSync(options.indexPath, now, now);
+  };
+  renew();
+  await extension.runCodexRefresh('poll');
+  await extension.runCodexRefresh('poll');
+  assert.equal(adopt.mock.callCount(), 2);
+  assert.equal(refresh.mock.callCount(), 1);
+  assert.equal(extension.codexView.currentManifestVerified, false, 'peer snapshots stay display-only');
+  assert.equal(owner.acceptedCodexAchievement, accepted);
+  if (paused) assert.equal(panels.mock.callCount(), 1);
+
+  extension.recordRefreshState('codex', true, 'watch');
+  assert.equal(owner.acceptedCodexAchievement, undefined);
+  await extension.runCodexRefresh('poll');
+  assert.equal(refresh.mock.callCount(), 2);
+  assert.equal((await refresh.mock.calls[1].result)?.diagnostic?.bodyReads, 0);
+  assert.equal(owner.acceptedCodexAchievement?.view.currentManifestVerified, true);
+  assert.equal(owner.achievementEvidenceStates['codex-calendar'], 'ready');
+  // A previous local pass may have indexed the total before migrating dates.
+  // A complete peer checkpoint alone cannot finish that local proof.
+  const observation = await owner.beginCodexAchievementObservation(() => true);
+  const { view, signals } = owner.acceptedCodexAchievement;
+  owner.acceptCodexAchievementSnapshot({ ...view, periodCoverage: { ...view.periodCoverage,
+    allTime: { ...view.periodCoverage.allTime, complete: false } } }, signals, observation);
+  assert.equal(owner.achievementEvidenceStates['codex-calendar'], 'pending');
+  renew();
+  await extension.runCodexRefresh('poll');
+  assert.equal(refresh.mock.callCount(), 3);
+  assert.equal(owner.achievementEvidenceStates['codex-calendar'], 'ready');
+
+  // Another window checkpoints the same session's tail before this one polls.
+  // Its new usage must trigger a local verification, even when UI is paused.
+  addUsage(2_000_000);
+  assert.equal((await peer.refresh('foreground')).outcome, 'success');
+  await extension.runCodexRefresh('poll');
+  assert.equal(refresh.mock.callCount(), 4);
+  assert.equal((await refresh.mock.calls[3].result)?.diagnostic?.bodyReads, 0);
+  assert.equal(owner.acceptedCodexAchievement.signals.tokenEvidence.output, 2_000_000);
+  assert.equal(owner.acceptedCodexAchievement.view.currentManifestVerified, true);
+  assert.equal(accepted.signals.tokenEvidence.output, 1_000_000, 'previous publication was not mutated');
+  if (paused) assert.equal(panels.mock.callCount(), 1);
+
+  // Same byte count and totals, but a different model family in the checkpoint.
+  const prior = local.snapshot()!;
+  fs.writeFileSync(log, fs.readFileSync(log, 'utf8').replace('gpt-6.1-astra', 'gpt-6.1-terra'));
+  fs.utimesSync(log, new Date(), new Date(Date.now() - 5_000));
+  const replaced = (await peer.refresh('foreground')).snapshot;
+  assert.deepEqual(replaced.total, prior.total);
+  assert.deepEqual(replaced.coverage, prior.coverage);
+  assert.notDeepEqual(replaced.files[0].byModel, prior.files[0].byModel);
+  await extension.runCodexRefresh('poll');
+  assert.equal(refresh.mock.callCount(), 5);
+  assert.equal((await refresh.mock.calls[4].result)?.diagnostic?.bodyReads, 0);
+  assert.equal(owner.acceptedCodexAchievement.signals.familyProcessedTokens.astra, 0);
+
+  config.enableAchievements = false;
+  extension.onSettingsChangedFromPanel('enableAchievements');
+  addUsage(3_000_000);
+  assert.equal((await peer.refresh('foreground')).outcome, 'success');
+  await extension.runCodexRefresh('poll');
+  assert.equal(refresh.mock.callCount(), 5, 'disabled achievements still accept a changed peer checkpoint');
+  assert.equal(extension.codexView.currentManifestVerified, false);
+  assert.equal(extension.codexView.allTime.total.output, 3_000_000);
+  assert.equal(owner.acceptedCodexAchievement, undefined);
 });
 
 test('coordinator paused refresh still invalidates prepared advice source revisions without delivering panels', () => {
@@ -1224,6 +1346,30 @@ test('coordinator checkpoint hydration cannot outlive disposal or its configurat
   }
 });
 
+test('coordinator treats a settled unreadable Codex file as ready, not as a rebuild', async () => {
+  for (const terminalFiles of [1, undefined]) {
+    const { extension, config } = coordinatorHarness();
+    config.enableAchievements = true;
+    extension.applyCodexSnapshot(completeCoordinatorSnapshot());
+    const coverage = extension.codexView.coverage;
+    const totalFiles = coverage.totalFiles + 1;
+    Object.assign(coverage, { complete: false, totalFiles, terminalFiles });
+    Object.assign(coverage.period.allTime, { complete: false,
+      totalFiles: coverage.period.allTime.migratedFiles + 1 });
+    extension.codexView.currentManifestVerified = true;
+    extension.codexStartupPending = true;
+    extension.syncProviderUi('startup');
+    assert.equal(extension.codexStartupPending, terminalFiles === undefined);
+
+    let loads = 0;
+    extension.codexProvider.loadPersistedSnapshot = async () => { loads++; return null; };
+    extension.codexRefreshing = true;
+    extension.scheduleCodexCheckpointHydration('poll');
+    await extension.codexCheckpointHydration;
+    assert.equal(loads, terminalFiles === undefined ? 1 : 0);
+  }
+});
+
 test('coordinator Codex worker errors and failed-file results cannot replace a warm verified subtotal', async () => {
   for (const outcome of ['error', 'partial']) {
     const { extension, deliveries } = coordinatorHarness();
@@ -1311,6 +1457,57 @@ test('coordinator Claude pause keeps append indexing and status active while man
   assert.deepEqual(deliveries.filter(value => ['provider', 'progress', 'claude', 'loading'].includes(value.kind)), []);
   await extension.refreshData(false, 'manual');
   assert.equal(deliveries.filter(value => value.kind === 'claude').slice(-1)[0]?.value.allTime.totalInputTokens, 20);
+});
+
+test('Claude live refresh coalesces disk saves and deactivation flushes the latest accepted index', async (t) => {
+  const { extension, config, deliveries } = coordinatorHarness(true);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ccu-claude-save-throttle-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  t.after(() => extension.clearPendingClaudeIndexSave());
+  const project = path.join(root, 'projects', 'fixture');
+  fs.mkdirSync(project, { recursive: true });
+  const file = path.join(project, 'session.jsonl');
+  const append = (id: string) => fs.appendFileSync(file, JSON.stringify({
+    type: 'assistant', timestamp: new Date().toISOString(), requestId: id,
+    message: { id, model: 'claude-opus-5-5', usage: { input_tokens: 10, output_tokens: 1 } },
+  }) + '\n');
+  config.dataDirectory = root;
+  extension.claudeSalt = 'throttle-test-salt';
+  const storage = path.join(root, 'isolated-storage');
+  extension.context.globalStorageUri = { fsPath: storage };
+  extension.refreshCodexData = async () => undefined;
+  extension.stopFileWatching = () => undefined;
+  extension.stopCodexWatching = () => undefined;
+  extension.stopAntigravityWatching = () => undefined;
+  extension.stopCredentialsWatching = () => undefined;
+  extension.codexProvider.dispose = async () => undefined;
+  extension.statusBar.dispose = () => undefined;
+  extension.webviewProvider.dispose = () => undefined;
+  const indexPath = claudeIndexStoragePath(storage, root, extension.claudeSalt);
+  const persistedCount = async () => {
+    const index = await loadClaudeIndex(indexPath);
+    assert.ok(index);
+    return Object.values(index.files)[0]?.usage.length;
+  };
+
+  append('cold');
+  await extension.refreshData(true, 'manual');
+  assert.equal(await persistedCount(), 1);
+  append('tail-1');
+  await extension.refreshData(false, 'watch');
+  const timer = extension.claudeIndexSaveTimer;
+  assert.ok(timer, 'live refresh schedules persistence');
+  append('tail-2');
+  await extension.refreshData(false, 'poll');
+  assert.equal(extension.claudeIndexSaveTimer, timer, 'live changes share a save deadline');
+  assert.equal(extension.cache.records.length, 3);
+  assert.equal(deliveries.filter(value => value.kind === 'claude').slice(-1)[0]?.value.allTime.totalInputTokens, 30);
+  assert.equal(await persistedCount(), 1);
+
+  await extension.dispose(); // The exported deactivate() awaits this shutdown path.
+  assert.equal(await persistedCount(), 3);
+  assert.equal(extension.claudeIndexSaveTimer, undefined);
+  assert.equal(extension.pendingClaudeIndexSave, undefined);
 });
 
 test('Claude unchanged-manifest diagnostics report proven zero body I/O and aggregate mutations', async (t) => {
@@ -2063,6 +2260,57 @@ test('a brand-new cold index adopts its first checkpoint before the worker finis
   await Promise.resolve();
 
   assert.ok(extension.codexView?.allTime.total.processed > 0);
+  assert.equal(renders, 1);
+});
+
+test('schema rescan with a zeroed rebuilding codexView still hydrates intermediate checkpoints', async () => {
+  const extension = bareExtension();
+  const initialZero = snapshotFixture();
+  initialZero.files = [];
+  initialZero.coverage = {
+    ...initialZero.coverage,
+    indexedFiles: 0,
+    totalFiles: 40,
+    complete: false,
+  };
+  const checkpoint = snapshotFixture();
+  checkpoint.coverage = {
+    ...checkpoint.coverage,
+    indexedFiles: 12,
+    totalFiles: 40,
+    complete: false,
+  };
+  let renders = 0;
+  extension.codexInsights = {};
+  extension.applyCodexSnapshot(initialZero);
+  assert.equal(extension.codexView?.allTime.total.processed, 0);
+  extension.codexRefreshing = true;
+  extension.codexProgress = null;
+  extension.codexProgressLastRenderedAt = 0;
+  extension.codexCheckpointHydration = null;
+  extension.codexCheckpointHydrationLastAttemptAt = 0;
+  extension.codexProvider = {
+    loadPersistedSnapshot: async () => checkpoint,
+  };
+  extension.webviewProvider = {
+    updateCodexProgress: () => undefined,
+  };
+  extension.syncProviderUi = () => {
+    renders += 1;
+  };
+
+  extension.onCodexIndexProgress({
+    scannedFiles: 12,
+    totalFiles: 40,
+    indexedBytes: 1_024,
+    totalBytes: 4_096,
+    period: {},
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  assert.ok(extension.codexView?.allTime.total.processed > 0);
+  assert.equal(extension.codexView?.coverage.indexedFiles, 12);
   assert.equal(renders, 1);
 });
 
@@ -4608,7 +4856,12 @@ for (const focused of [false, true]) {
   test(`provider replacement withdraws dashboard proof even when retirement fails (focused=${focused})`, async () => {
     const extension = bareExtension();
     extension.windowActivity = new WindowActivityGate(focused);
-    extension.webviewProvider = { invalidatePreparedAiRequests: () => undefined };
+    const { UsageWebviewProvider } = require('../webview');
+    const owner = new UsageWebviewProvider({});
+    extension.webviewProvider = {
+      invalidatePreparedAiRequests: () => undefined,
+      invalidateAchievementEvidence: owner.invalidateAchievementEvidence.bind(owner),
+    };
     extension.statusBar = { setVisibility: () => undefined };
     extension.getConfiguration = () => ({
       language: 'en', decimalPlaces: 2, tokenDecimalPlaces: 0,
@@ -4630,6 +4883,10 @@ for (const focused of [false, true]) {
       today: { total: { processed: 123 } },
     };
     extension.codexView = verified;
+    owner.acceptedCodexAchievement = { view: verified };
+    const claude = owner.acceptedClaudeAchievement = { records: [] };
+    owner.usageAchievementReceipts.set('sonnet-main', { guard: () => true });
+    owner.achievementGrants.add('codex-output-bronze');
     const published: any[] = [];
     extension.syncProviderUi = () => published.push(extension.codexView);
     let workerStarted = false;
@@ -4640,6 +4897,10 @@ for (const focused of [false, true]) {
     };
     extension.createCodexProvider = () => ({ cancel: () => undefined, dispose: async () => undefined });
     extension.onConfigurationChanged();
+    assert.equal(owner.acceptedCodexAchievement, undefined);
+    assert.equal(owner.acceptedClaudeAchievement, claude);
+    assert.equal(owner.usageAchievementReceipts.has('sonnet-main'), true);
+    assert.equal(owner.achievementGrants.has('codex-output-bronze'), true);
     assert.equal(extension.codexView.currentManifestVerified, false);
     assert.equal(extension.codexView.outputHourProof.complete, false);
     assert.deepEqual(extension.codexView.outputHourProof.hours, []);
@@ -4890,9 +5151,9 @@ test('panel settings reload only for source-affecting keys', () => {
   };
 
   assert.deepEqual(route('showHeatmap'), ['sync']);
-  assert.deepEqual(route('refreshInterval'), ['timer']);
-  assert.deepEqual(route('fileWatchSeconds'), ['stop-claude-watch', 'start-claude-watch']);
-  assert.deepEqual(route('codex.fileWatchSeconds'), ['stop-codex-watch', 'start-codex-watch']);
+  assert.deepEqual(route('refreshInterval'), ['timer', 'sync']);
+  assert.deepEqual(route('fileWatchSeconds'), ['stop-claude-watch', 'start-claude-watch', 'sync']);
+  assert.deepEqual(route('codex.fileWatchSeconds'), ['stop-codex-watch', 'start-codex-watch', 'sync']);
   assert.deepEqual(route('advice.model'), ['invalidate', 'cancel-advice', 'sync']);
   assert.deepEqual(route('openrouter.apiKey'), ['openrouter']);
   assert.deepEqual(route('projectGroupingMode'), ['republish']);
@@ -5154,3 +5415,62 @@ test('unavailable credentials hold a fixed 60 s floor without growing the quota 
   }
 });
 
+
+test('no default Claude home leaves first-run and other providers usable, and manual refresh discovers new logs', async (t) => {
+  const { extension, deliveries, statuses, config } = coordinatorHarness(true);
+  const advance = recoveryClock(extension);
+  extension.refreshCodexData = async () => undefined;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ccu-first-run-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = process.env.CLAUDE_CONFIG_DIR;
+  delete process.env.CLAUDE_CONFIG_DIR;
+  t.after(() => { if (home !== undefined) process.env.CLAUDE_CONFIG_DIR = home; });
+  let discovered: string | null = null;
+  t.mock.method(ClaudeDataLoader, 'findClaudeDataDirectory', async () => discovered);
+  await extension.refreshData(false, 'startup');
+  assert.deepEqual(extension.providerRefreshStates.claude, { failed: false });
+  assert.equal(statuses.some(value => value.kind === 'claude' && value.error), false);
+  assert.equal(deliveries.some(value => value.kind === 'refresh:claude' && value.value.failed), false);
+  assert.equal(extension.cache.manifest, null);
+
+  const project = path.join(root, 'projects', '-fixture');
+  fs.mkdirSync(project, { recursive: true });
+  fs.writeFileSync(path.join(project, 'session.jsonl'), JSON.stringify({ type: 'assistant',
+    timestamp: new Date().toISOString(), requestId: 'fixture', message: {
+      id: 'fixture', model: 'claude-opus-5-5', usage: { input_tokens: 100, output_tokens: 1 } } }) + '\n');
+  discovered = root;
+  advance(5_000);
+  await extension.refreshData(true, 'manual');
+  assert.equal(extension.cache.records.length, 1);
+  assert.ok(extension.providerRefreshStates.claude.lastSuccessfulAt);
+  discovered = null;
+  await extension.refreshData(true, 'manual');
+  assert.equal(extension.providerRefreshStates.claude.failed, true, 'lost verified home still reports an error');
+  assert.equal(extension.cache.records.length, 1);
+  config.dataDirectory = '/synthetic/missing';
+  await extension.refreshData(true, 'settings');
+  assert.equal(extension.providerRefreshStates.claude.failed, true, 'explicit missing directory still reports an error');
+});
+
+test('combined status selection updates both provider snapshots and never routes a composite ID to the companion', () => {
+  const { extension, config, statuses } = coordinatorHarness();
+  config.statusBarProvider = 'codex+antigravity';
+  config.statusBarMultiMetric = 'weekly';
+  config.antigravityEnabled = true;
+  extension.codexView = {today:{}, limit:null};
+  extension.antigravityView = {today:{}, limits:[], limit:null};
+  extension.statusBar.updateAntigravity = (view: unknown) => statuses.push({kind:'ag',value:view});
+  extension.statusBar.setMultiProviderDisplay = (...args: unknown[]) => statuses.push({kind:'combo',value:args});
+  extension.syncProviderUi('poll');
+  assert.equal(extension.currentStatusBarProvider(config), 'codex');
+  assert.equal(statuses.find(s=>s.kind==='codex')?.value, extension.codexView.today);
+  assert.equal(statuses.find(s=>s.kind==='ag')?.value, extension.antigravityView);
+  assert.deepEqual(statuses[statuses.length - 1]?.value, [['codex','antigravity'], 'weekly']);
+  config.codexEnabled = false;
+  extension.syncProviderUi('poll');
+  assert.equal(extension.currentStatusBarProvider(config), 'antigravity');
+  assert.deepEqual(statuses[statuses.length - 1]?.value, [['antigravity'], 'weekly']);
+  config.statusBarProvider = 'claude';
+  extension.syncProviderUi('poll');
+  assert.deepEqual(statuses[statuses.length - 1], {kind:'provider',value:'claude'});
+});

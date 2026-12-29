@@ -61,6 +61,19 @@ async function walkJsonl(
   }
 }
 
+function fingerprintOf(filePath: string, fileStat: fs.BigIntStats, discoveryIndex: number): UsageFileFingerprint {
+  const hasStableIdentity = fileStat.dev > 0n && fileStat.ino > 0n;
+  return {
+    path: filePath,
+    size: Number(fileStat.size),
+    // Same arithmetic as Node's number Stats.mtimeMs; fingerprints compare it exactly.
+    mtimeMs: Number(fileStat.mtimeNs / 1_000_000_000n) * 1e3 + Number(fileStat.mtimeNs % 1_000_000_000n) / 1e6,
+    discoveryIndex,
+    dev: hasStableIdentity ? String(fileStat.dev) : undefined,
+    ino: hasStableIdentity ? String(fileStat.ino) : undefined,
+  };
+}
+
 export async function scanUsageManifest(
   dataRoots: readonly string[],
   io: UsageFileSystem = DEFAULT_USAGE_FILE_SYSTEM,
@@ -77,17 +90,7 @@ export async function scanUsageManifest(
   // mapWithConcurrency keeps the result in discovery order.
   const fingerprints = await mapWithConcurrency(paths, 8, async (filePath, discoveryIndex) => {
     try {
-      const fileStat = await io.stat(filePath);
-      const hasStableIdentity = fileStat.dev > 0n && fileStat.ino > 0n;
-      return {
-        path: filePath,
-        size: Number(fileStat.size),
-        // Same arithmetic as Node's number Stats.mtimeMs; fingerprints compare it exactly.
-        mtimeMs: Number(fileStat.mtimeNs / 1_000_000_000n) * 1e3 + Number(fileStat.mtimeNs % 1_000_000_000n) / 1e6,
-        discoveryIndex,
-        dev: hasStableIdentity ? String(fileStat.dev) : undefined,
-        ino: hasStableIdentity ? String(fileStat.ino) : undefined,
-      };
+      return fingerprintOf(filePath, await io.stat(filePath), discoveryIndex);
     } catch (error) {
       if (!isMissingPathError(error)) throw error;
       return null;
@@ -95,6 +98,49 @@ export async function scanUsageManifest(
   });
   for (const fingerprint of fingerprints) {
     if (fingerprint) entries.set(fingerprint.path, fingerprint);
+  }
+  return {
+    entries,
+    scannedAtMs: Date.now(),
+    scanDurationMs: performance.now() - started,
+  };
+}
+
+/**
+ * Targeted manifest refresh for file-watcher batches: stats only the reported
+ * `.jsonl` paths instead of walking and statting the entire history tree.
+ */
+export async function refreshManifestForPaths(
+  previous: UsageManifest,
+  changedPaths: ReadonlySet<string>,
+  io: UsageFileSystem = DEFAULT_USAGE_FILE_SYSTEM,
+): Promise<UsageManifest> {
+  const started = performance.now();
+  const entries = new Map<string, UsageFileFingerprint>(previous.entries);
+  let nextDiscoveryIndex = 0;
+  for (const entry of entries.values()) {
+    if (entry.discoveryIndex >= nextDiscoveryIndex) {
+      nextDiscoveryIndex = entry.discoveryIndex + 1;
+    }
+  }
+  const paths = [...changedPaths].filter((filePath) => filePath.endsWith('.jsonl'));
+  const results = await mapWithConcurrency(paths, 8, async (filePath) => {
+    try {
+      const fileStat = await io.stat(filePath);
+      if (!fileStat.isFile()) return { filePath, fingerprint: null };
+      const existing = entries.get(filePath);
+      return {
+        filePath,
+        fingerprint: fingerprintOf(filePath, fileStat, existing ? existing.discoveryIndex : nextDiscoveryIndex++),
+      };
+    } catch (error) {
+      if (isMissingPathError(error)) return { filePath, fingerprint: null };
+      throw error;
+    }
+  });
+  for (const { filePath, fingerprint } of results) {
+    if (fingerprint) entries.set(filePath, fingerprint);
+    else entries.delete(filePath);
   }
   return {
     entries,

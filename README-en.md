@@ -1,6 +1,6 @@
 # Claude Code Usage
 
-🌐 **Language**: [🏠 Main](README.md) | **English** | [Deutsch](README-de-DE.md) | [繁體中文](README-zh-TW.md) | [简体中文](README-zh-CN.md) | [日本語](README-ja.md) | [한국어](README-ko.md) | [Português (Brasil)](README-pt-BR.md) | [Bahasa Indonesia](README-id.md)
+🌐 **Language**: [🏠 Main](README.md) | **English** | [Deutsch](README-de-DE.md) | [繁體中文](README-zh-TW.md) | [简体中文](README-zh-CN.md) | [日本語](README-ja.md) | [한국어](README-ko.md) | [Português (Brasil)](README-pt-BR.md) | [Bahasa Indonesia](README-id.md) | [Türkçe](README-tr.md) | [Français](README-fr.md)
 
 ---
 
@@ -19,9 +19,10 @@ This is not a billing tool: Claude costs and Codex API-equivalent values are est
 
 - Claude and Codex achievement pages share a clearer layout. Artwork keeps its full size with rank ornaments around its edges; sharing cards put artwork first with centered badge rows, preserving award eligibility.
 - Projects groups the selected 30/90-day range, indexed Token subtotal and coverage above aligned legends and charts. Recent dates appear first and your scroll position is remembered. Day/week/month views, project filters and unknown/zero/partial distinctions remain available.
-- Amount sharing offers an optional compact layout; standard remains the default. Claude and Codex amounts stay separate. Changed settings require a new accepted preview, and saved SVG bytes are read back and checked against that preview.
+- Amount sharing offers an optional compact layout; standard remains the default. Each provider’s amount is shown separately. Changed settings require a new accepted preview, and saved SVG bytes are read back and checked against that preview.
 - Seven-day volume and provider amount achievements use completed rolling seven-civil-day windows. Existing awards keep their original records and are labelled as legacy rules; missing evidence does not invent dates. Actual quota reset cycles remain unchanged.
-- Claude and Codex analysis leads with same-range key numbers, then observations, evidence and advice. Optional output-per-elapsed-hour and observed-usage-change diagnostics remain off by default; partial coverage stays visible. Hourly output is not generation TPS, and changes do not establish causes.
+- Codex includes GPT-6.3 Astra in API-equivalent achievement totals and costs by reasoning effort. Earned badges keep their original price reference.
+- Analysis for Claude, Codex and Antigravity starts with key figures for the selected dates, followed by observations, evidence and advice. Optional output-per-elapsed-hour and observed-usage-change diagnostics remain off by default; partial coverage stays visible. Hourly output is not generation TPS, and changes do not establish causes.
 - Codex can show input, output and cache usage together with optional `codex.statusBarUsageFormat`; empty keeps the current metric. See [format details](CHANGELOG.md).
 
 These updates preserve local usage processing. Claude credentials stay read-only; the extension never refreshes them. See [local data and clearing](LOCAL-DATA.md).
@@ -65,13 +66,70 @@ These five v2.3 captures use the production renderer, synthetic fixtures, and VS
 - **Quota format** — choose Built-in (default), 5-hour only, or Weekly only in ⚙ Settings; Custom reveals the optional template field.
 - **Dashboard tabs** — Today / Last 30 Days / All Time, plus **Sessions / Projects / Content / Branches**, all sortable.
 - **Stacked cost-composition charts** with a Y-axis and reference lines — see at a glance how much of each day / month went to input, output, cache-write and cache-read.
-- **Content tab** — estimates which content consumes your tokens (your prompts vs. tool results vs. assistant output / thinking).
+- **Insights** — estimates which content consumes your tokens (your prompts vs. tool results vs. assistant output / thinking).
 - **AI advice** (opt-in) — starts with local evidence and explainable actions. Optional BYOK personalisation defaults to aggregates only; prompt samples require separate consent. The exact full request is previewed before a separate Send action, and helpful / not-helpful / applied feedback stays local. Recommendations can be snoozed for a bounded period and return after expiry or on demand.
   Withdrawing advice consent immediately invalidates previews and cancels active advice requests; already transmitted bytes cannot be recalled.
 - **Multi-vendor pricing** — Opus 4.x / Sonnet 4.x / Haiku 4.5 verified against Anthropic's public pricing; reference rates for OpenAI / Gemini / DeepSeek / Kimi / GLM / Qwen with family-aware fallback. `Refresh Token Pricing` pulls live LiteLLM data.
 - **Personalisation** — language, timezone, decimal places, compact numbers, project grouping, dashboard auto-refresh toggle.
 
+## What's new in v2.6
+
+- **Budgets and exports** — set daily or monthly budgets, opt into alerts, back up settings, and export CSV/JSON covering all indexed sessions in the selected range across Claude, Codex, and Antigravity (keeping qualified Codex model aliases). Compare separates per-provider estimates. Codex supports GPT-6.3 Astra and qualified `customModelPricing` overrides; Antigravity supports Gemini Helium for estimates and achievements while keeping prior badge price books.
+- **Indexing and analysis** — a background worker keeps a compressed incremental Claude index with lower memory and disk I/O and idle cleanup. Inspect thinking tokens, cache lifetimes, effort, and subagents when logged. Codex and Antigravity share Claude’s Analysis layout using only each provider’s local metrics.
+- **Achievements and quota** — discover Antigravity, cross-provider, and Claude work-style achievements, with local Antigravity history included in recalibration. Add `{5h.eta}` to Claude’s status format for estimated time to 5-hour quota exhaustion, expand the forecast under usage, and view short period/coverage labels on weekly estimates.
+- **Status bar and sidebar** — enable hover quick actions, a provider summary, or the Usage Companion sidebar. Show any two or all three enabled providers in the status bar (such as Codex + Antigravity) with weekly/5-hour quota used or each provider’s usage metric; Auto stays the default.
+- **Dates and sharing** — pick a shared date range above the data. Compare appears before sharing tools with local SVG and PNG export. Shared heatmaps label the priced subtotal when rates are missing, without dashed cell outlines.
+- **Drill-down and Settings** — jump from date, model, project, or branch into Sessions and open Claude transcripts in a drawer. Search Settings, preview status formats, edit model prices (including Codex aliases), and copy a sanitized setup summary. Antigravity marks inferred single-folder projects.
+
+See the [changelog](CHANGELOG.md) and [local data and privacy](LOCAL-DATA.md).
+
+## Project activity and reviews
+
+### Project history
+
+In **Workspaces → Projects**, open a project's history or run **Claude Code Usage: Project history** in VS Code. Pick a date range, expand an active day and open a session summary. Escape returns to the same day. The first and latest dates cover locally indexed records. Antigravity project matches are inferred. If a Codex repository is listed separately, choose it in the history panel. Git is optional.
+
+The buttons show how many milestones and active days fall in the selected range. Jump to a date or to the latest activity in that range. When some session links are missing, only the linked subset is listed and the total stays unknown. A restored Claude folder hint alone cannot establish project activity.
+
+### Project activity in Timeline
+
+On VS Code 1.145 or later with the stable Timeline API, run **Toggle Project AI Activity in Timeline** in the Command Palette. Activity starts hidden, applies only to this window and turns off on reload.
+
+Right-click a local workspace root in Explorer and choose **Open Timeline**, or choose **Pin Workspace Timeline** from the Timeline menu. Select a day to list that checkout’s sessions. Press **Enter** on a session to view its local usage summary for that day. Choose **Back to sessions** to return to the list. Conversations stay closed. A day appears only with an indexed session and a recorded activity time. Root numbers distinguish folders with the same name. See [coverage and privacy](LOCAL-DATA.md).
+
+### Annual Review
+
+Run **Annual Review** from the Command Palette. With sharing enabled, the
+same button appears in **Share & compare** for multiple tools or under
+**Overview → All Time** for one tool.
+
+Choose a year and browse or skip stories about your activity and model
+families. The current year runs through today in your configured time zone.
+Open a month to see active dates and how many tools were recorded each day.
+Each day counts once across tools. Daily records cannot show concurrency.
+
+Switch between **3 visual themes** (*Obsidian Telemetry*, *Editorial Paper*, *Aurora Bento*)
+and **4 layouts** — **Full Profile** (default; can include usage metrics, allowlisted model labels, peak dates, and labelled API-equivalent estimates), **Engineering** (hides monetary spend),
+**GitHub Banner** (16:9 with a 52-week mini heatmap), and strict **Anonymous** mode (counts only, with optional tied peak month names) —
+then save or copy a local 2× PNG, save an SVG, or copy layout-matched README Markdown. Every card is
+generated locally and never uploaded.
+[What the card contains](LOCAL-DATA.md#annual-review)
+
+### Release Recap and Credits
+
+In a trusted local workspace, run **Release Recap and Credits** from the Command Palette.
+Choose a repository root and two Git tags. The recap shows new commits and days with
+commits separately from days with recorded AI use on the project. AI activity counts only
+calendar days fully covered by the selected time interval. These records cannot establish authorship.
+
+Read the credits at your own pace or play and pause them. Review the
+[anonymous preview](LOCAL-DATA.md#release-recap-and-credits) before copying Markdown
+for a GitHub Release or saving a static SVG card. Nothing is uploaded.
+
 ## What's new in v2.5
+
+<details>
+<summary>v2.5 · local achievements, quota pace, and compressed history</summary>
 
 - **Local achievements** — browse earned badges, progress and next goals. Enabled by default;
   turn off Local achievements in Settings (`enableAchievements`). Dates reflect retained
@@ -87,6 +145,15 @@ These five v2.3 captures use the production renderer, synthetic fixtures, and VS
 
 See the [changelog](CHANGELOG.md) and [local data and privacy](LOCAL-DATA.md)
 for date coverage, export, storage and quota limits.
+
+</details>
+
+## Antigravity (Beta)
+
+- **Read-only local transcript indexing** — discovers `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` and `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl` (or `antigravity.dataDirectory`), storing only incremental derived offsets in extension storage without touching Antigravity's SQLite state.
+- **Opt-in official `agy` quota** — disabled by default (`antigravity.quota.enabled`). When enabled, runs local `agy -p /usage --output-format json` read-only with cooldown caching to render pool quotas and Weekly Equivalent Value (with overage exclusion).
+- **Built-in & custom model pricing** — includes Google Standard rates for Gemini Helium (`gemini-helium`, including `low`/`medium`/`high`/`xhigh` variants) alongside existing Gemini models and the December 2026 Google achievement reference (retaining earlier awards); configure optional `customModelPricing` JSON to supply rates for additional models, while unpriced models remain marked Unpriced (`—`) instead of guessing.
+- **Three-provider Share & Compare** — includes `Antigravity (Beta)` and `Compare` navigation tabs plus 3-provider heatmap sharing (`claude`, `codex`, `antigravity`, `both`, `all`). See [local data and privacy](LOCAL-DATA.md).
 
 ## What's new in v2.4
 
@@ -196,12 +263,16 @@ Also on the [Open VSX Registry](https://open-vsx.org/extension/GrowthJack/claude
 
 ## Configuration
 
+Use **Export settings** and **Import settings** in the dashboard Settings tab to move portable preferences as a JSON file. Credentials, local paths, free text, and usage data stay on the original installation.
+
+Select `tr` for Turkish or keep `auto` to follow VS Code. The Common timezone list includes **(UTC+03:00) İstanbul** (`Europe/Istanbul`).
+
 Open the dashboard's ⚙ Settings tab for most options, including the BYOK API
 key, which is stored in SecretStorage and is not synced. VS Code Settings
 (`Ctrl+,`) retains only `language`, `dataDirectory`, and
 `codex.dataDirectory`. The most useful options are:
 
-- `language` — UI language (`auto` / `en` / `de-DE` / `zh-TW` / `zh-CN` / `ja` / `ko` / `pt-BR` / `id`).
+- `language` — UI language (`auto` / `en` / `de-DE` / `zh-TW` / `zh-CN` / `ja` / `ko` / `pt-BR` / `id` / `tr` / `fr`).
 - `timezone` — IANA timezone for date display (e.g. `Asia/Hong_Kong`).
 - `usageLimitTracking` — show the real 5h / weekly quota indicator.
 - `showCost` / `showContext` — toggle the cost item and the context-window fill indicator (like `/context`) in the status bar.
@@ -273,9 +344,12 @@ sums the rows. The extension does not multiply its total to match that cache.
 
 Created by [@jack21](https://github.com/jack21), maintained by
 [@Carl723000](https://github.com/Carl723000), and improved by PR authors and
-issue reporters. See the [full contributor credits](README.md#credits), which
-distinguish merged work from proposals. Future release notes credit each change
-beside its contributor, not only in a summary list. MIT-licensed.
+issue reporters. MIT-licensed.
+
+Thanks to [@ramazansancar](https://github.com/ramazansancar) for Turkish localization,
+historical model pricing, and dashboard settings backup ([#153](https://github.com/ClaudeCodeUsage/ClaudeCodeUsage/pull/153)).
+The [full contributor credits](README.md#credits) list merged PRs, issue reports,
+and unmerged proposals separately.
 
 Development-tool credit: repository maintenance uses both [Claude Code](https://claude.com/claude-code) and [OpenAI Codex](https://developers.openai.com/codex/). This credits tools separately from human contributors; Codex is not added to Release Drafter's contributor list and receives no fabricated `Co-Authored-By` identity.
 

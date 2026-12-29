@@ -1,5 +1,7 @@
 import {isValidCodexUsageFormat} from './codexStatus';
+import {parseCustomModelPricing} from './pricing';
 import * as vscode from 'vscode';
+import { parsePortableSettingsImport, serializePortableSettings } from './settingsPortability';
 import {
   CODEX_LIVE_REFRESH_SECONDS,
   LIVE_REFRESH_SECONDS,
@@ -26,13 +28,12 @@ import {
 // The catalog below drives BOTH the read/write plumbing and the dashboard
 // panel rendering, so adding a setting is a one-line change here.
 //
-// Setting labels/help are intentionally English (technical identifiers); the
-// panel chrome — group headers, buttons, notes — is localised via i18n.
+// The English catalog labels/help are fallbacks for the settings-panel copy in i18n.
 
 export type SettingType = 'boolean' | 'number' | 'enum' | 'string';
 export type SettingStorage = 'config' | 'state' | 'secret';
 export type SettingGroup = 'general' | 'providers' | 'features' | 'statusBar' | 'data' | 'advice';
-export type SettingProvider = 'claude' | 'codex';
+export type SettingProvider = 'claude' | 'codex' | 'antigravity';
 
 export interface SettingDef {
   key: string; // dotted config key, e.g. 'advice.backend'
@@ -56,6 +57,12 @@ export interface SettingDef {
   // Compatibility-only settings remain readable/resettable but are omitted
   // from the dashboard so a superseding control can be the single UI switch.
   visible?: boolean;
+  // An opt-in boolean is enabled only by an explicit true.
+  optIn?: true;
+  // Also contributed in package.json so users can edit it in VS Code Settings
+  // while keeping globalState (`ccu.setting.<key>`) synchronized for dashboard
+  // settings and existing installations.
+  mirrorConfig?: true;
   // Dashboard visibility. Omitted settings are Claude-only; explicitly list
   // both providers for truly shared controls.
   providers?: SettingProvider[];
@@ -153,6 +160,7 @@ const CURATED_ZONES: { zone: string; city: string }[] = [
   { zone: 'Europe/Paris', city: 'Paris' },
   { zone: 'Europe/Berlin', city: 'Berlin' },
   { zone: 'Europe/Athens', city: 'Athens' },
+  { zone: 'Europe/Istanbul', city: 'İstanbul' },
   { zone: 'Europe/Moscow', city: 'Moscow' },
   { zone: 'Asia/Dubai', city: 'Dubai' },
   { zone: 'Asia/Karachi', city: 'Karachi' },
@@ -214,20 +222,28 @@ const offLabel = (zone: string, name: string): string => {
 };
 const offsetOnly = (zone: string): string => `(${utcOffsetLabel(zone) || 'UTC'})`;
 
-// Flat set (validation accepts any listed zone) + labels; the dropdown groups them.
+// Flat set (validation accepts any listed zone) + lazy labels/groups so module
+// import never constructs 134 Intl.DateTimeFormat instances on startup.
 const TIMEZONE_VALUES: string[] = ['', ...CURATED_ZONES.map((z) => z.zone), ...OFFSET_ZONES.map((z) => z.zone)];
-const TIMEZONE_LABELS: string[] = [
-  'System default',
-  ...CURATED_ZONES.map((z) => offLabel(z.zone, z.city)),
-  ...OFFSET_ZONES.map((z) => offsetOnly(z.zone)),
-];
-// Common named zones (IANA cities) stay handy at the top; every UTC offset is
-// under "UTC offset".
-const TIMEZONE_GROUPS = [
-  { label: 'System', values: [''], labels: ['System default'] },
-  { label: 'Common', values: CURATED_ZONES.map((z) => z.zone), labels: CURATED_ZONES.map((z) => offLabel(z.zone, z.city)) },
-  { label: 'UTC offset', values: OFFSET_ZONES.map((z) => z.zone), labels: OFFSET_ZONES.map((z) => offsetOnly(z.zone)) },
-];
+let cachedTimezoneOptions: {
+  labels: string[];
+  groups: { label: string; values: string[]; labels: string[] }[];
+} | null = null;
+function getTimezoneOptions() {
+  if (!cachedTimezoneOptions) {
+    const curatedLabels = CURATED_ZONES.map((z) => offLabel(z.zone, z.city));
+    const offsetLabels = OFFSET_ZONES.map((z) => offsetOnly(z.zone));
+    cachedTimezoneOptions = {
+      labels: ['System default', ...curatedLabels, ...offsetLabels],
+      groups: [
+        { label: 'System', values: [''], labels: ['System default'] },
+        { label: 'Common', values: CURATED_ZONES.map((z) => z.zone), labels: curatedLabels },
+        { label: 'UTC offset', values: OFFSET_ZONES.map((z) => z.zone), labels: offsetLabels },
+      ],
+    };
+  }
+  return cachedTimezoneOptions;
+}
 
 export const SETTINGS: SettingDef[] = [
   // --- General ---
@@ -239,8 +255,9 @@ export const SETTINGS: SettingDef[] = [
     group: 'general',
     label: 'Display language',
     help: 'UI language. "auto" follows VS Code.',
-    enumValues: ['auto', 'en', 'de-DE', 'zh-TW', 'zh-CN', 'ja', 'ko', 'pt-BR', 'id'],
-    providers: ['claude', 'codex'],
+    enumValues: ['auto', 'en', 'de-DE', 'zh-TW', 'zh-CN', 'ja', 'ko', 'pt-BR', 'id', 'tr', 'fr'],
+    enumLabels: ['auto', 'en', 'de-DE', 'zh-TW', 'zh-CN', 'ja', 'ko', 'pt-BR', 'id', 'Türkçe', 'Français'],
+    providers: ['claude', 'codex', 'antigravity'],
   },
   {
     key: 'decimalPlaces',
@@ -251,7 +268,7 @@ export const SETTINGS: SettingDef[] = [
     label: 'Cost decimal places',
     min: 0,
     max: 4,
-    providers: ['claude', 'codex'],
+    providers: ['claude', 'codex', 'antigravity'],
   },
   {
     key: 'displayCurrency',
@@ -263,7 +280,7 @@ export const SETTINGS: SettingDef[] = [
     help: 'Display only. Uses bundled reference rates dated 2026-09-09; rates are not editable or fetched, and underlying estimates remain USD.',
     enumValues: DISPLAY_CURRENCY_CODES,
     enumLabels: DISPLAY_CURRENCY_LABELS,
-    providers: ['claude', 'codex'],
+    providers: ['claude', 'codex', 'antigravity'],
   },
   {
     key: 'tokenDecimalPlaces',
@@ -275,7 +292,7 @@ export const SETTINGS: SettingDef[] = [
     help: 'Decimals for compact token display (1.2M / 345.6K). Full integer counts are unaffected.',
     min: 0,
     max: 2,
-    providers: ['claude', 'codex'],
+    providers: ['claude', 'codex', 'antigravity'],
   },
   {
     key: 'compactNumbers',
@@ -285,7 +302,7 @@ export const SETTINGS: SettingDef[] = [
     group: 'general',
     label: 'Compact token counts',
     help: 'Show 1.2M / 345K instead of full numbers.',
-    providers: ['claude', 'codex'],
+    providers: ['claude', 'codex', 'antigravity'],
   },
   {
     key: 'releaseAnnouncements',
@@ -295,7 +312,7 @@ export const SETTINGS: SettingDef[] = [
     group: 'general',
     label: 'Release announcements',
     help: "Show one What's New notification after an extension upgrade.",
-    providers: ['claude', 'codex'],
+    providers: ['claude', 'codex', 'antigravity'],
   },
 
   // --- Providers ---
@@ -319,7 +336,7 @@ export const SETTINGS: SettingDef[] = [
     group: 'providers',
     label: 'Enable Codex',
     help: 'Read privacy-safe usage aggregates from local Codex session logs.',
-    providers: ['claude', 'codex'],
+    providers: ['claude', 'codex', 'antigravity'],
   },
   {
     key: 'codex.dataDirectory',
@@ -329,7 +346,7 @@ export const SETTINGS: SettingDef[] = [
     group: 'providers',
     label: 'Custom Codex data directory',
     help: 'Empty = CODEX_HOME, then ~/.codex. Authentication files are never read.',
-    providers: ['claude', 'codex'],
+    providers: ['claude', 'codex', 'antigravity'],
   },
   {
     key: 'codex.fileWatchSeconds',
@@ -361,7 +378,7 @@ export const SETTINGS: SettingDef[] = [
     group: 'providers',
     label: 'Enable OpenRouter credit tracking',
     help: 'Off by default. Records this machine’s own credit snapshots; OpenRouter exposes no usage history to back-fill.',
-    providers: ['claude', 'codex'],
+    providers: ['claude', 'codex', 'antigravity'],
   },
   {
     key: 'openrouter.apiKey',
@@ -372,7 +389,70 @@ export const SETTINGS: SettingDef[] = [
     label: 'OpenRouter management key',
     help: 'Required to read /api/v1/credits; an ordinary inference key is rejected with 403. Stored in VS Code SecretStorage and never sent to the dashboard.',
     secret: true,
-    providers: ['claude', 'codex'],
+    providers: ['claude', 'codex', 'antigravity'],
+  },
+  {
+    key: 'antigravity.enabled',
+    type: 'boolean',
+    default: true,
+    storage: 'state',
+    group: 'providers',
+    label: 'Enable Antigravity (Beta)',
+    help: 'Read privacy-safe usage aggregates from local Antigravity transcript.jsonl logs.',
+    providers: ['claude', 'codex', 'antigravity'],
+  },
+  {
+    key: 'antigravity.dataDirectory',
+    type: 'string',
+    default: '',
+    storage: 'config',
+    group: 'providers',
+    label: 'Custom Antigravity brain directory',
+    help: 'Empty = ~/.gemini/antigravity/brain and ~/.gemini/antigravity-cli/brain.',
+    providers: ['claude', 'codex', 'antigravity'],
+  },
+  {
+    key: 'antigravity.inferProjects',
+    type: 'boolean',
+    default: true,
+    storage: 'state',
+    group: 'providers',
+    label: 'Infer Antigravity projects',
+    help: 'Match file operations to registered local folders for the default log directories. Reports include inferred folder names.',
+    providers: ['antigravity'],
+  },
+  {
+    key: 'antigravity.fileWatchSeconds',
+    type: 'enum',
+    default: '30',
+    storage: 'state',
+    group: 'providers',
+    label: 'Antigravity live refresh delay',
+    help: 'Quiet debounce after local Antigravity transcript.jsonl changes. Off disables watching.',
+    enumValues: [...CODEX_LIVE_REFRESH_SECONDS],
+    enumLabels: ['Off', '10s', '30s', '60s', '120s', '300s'],
+    providers: ['antigravity'],
+  },
+  {
+    key: 'antigravity.quota.enabled',
+    type: 'boolean',
+    default: false,
+    storage: 'state',
+    group: 'providers',
+    label: 'Enable Antigravity quota tracking (opt-in)',
+    help: "Off by default. Runs official 'agy -p /usage --output-format json' (zero tokens) to display 5-hour and weekly model-group quotas.",
+    providers: ['claude', 'codex', 'antigravity'],
+  },
+  {
+    key: 'antigravity.quota.cliPath',
+    type: 'string',
+    default: '',
+    storage: 'state',
+    group: 'providers',
+    label: 'Custom agy CLI path',
+    help: "Optional path to the 'agy' CLI executable (empty = auto-detect in PATH or ~/.local/bin/agy).",
+    maxLength: 512,
+    providers: ['antigravity'],
   },
   {
     key: 'showWeeklyEquivalentValue',
@@ -382,7 +462,7 @@ export const SETTINGS: SettingDef[] = [
     group: 'features',
     label: 'Show weekly API-equivalent value',
     help: 'On by default. Show the historical weekly API-equivalent value panel in All-time and Compare. This is an estimate, not a bill or subscription allowance.',
-    providers: ['claude', 'codex'],
+    providers: ['claude', 'codex', 'antigravity'],
   },
   {
     key: 'showProjectUsageMatrix',
@@ -407,11 +487,11 @@ export const SETTINGS: SettingDef[] = [
   {
     key: 'showEfficiency',
     type: 'boolean',
-    default: false,
+    default: true,
     storage: 'state',
     group: 'features',
     label: 'Show efficiency insights',
-    help: 'Off by default (not everyone wants these). Adds cost/message, tokens/message and realised cache savings to Today / month / all-time and the projects table. (The "top 10 costliest messages" panel has its own toggle below.)',
+    help: 'On by default. Adds cost/message, tokens/message and realised cache savings to Overview and the projects table. (The "top 10 costliest messages" prompt view has its own toggle below.)',
   },
   {
     key: 'enableShareCard',
@@ -421,7 +501,7 @@ export const SETTINGS: SettingDef[] = [
     group: 'features',
     label: 'Enable sharing workspace',
     help: 'On by default. Show the single preview-first sharing workspace. Turn it off to hide sharing UI; the legacy export commands still open the matching preview explicitly.',
-    providers: ['claude', 'codex'],
+    providers: ['claude', 'codex', 'antigravity'],
   },
   {
     key: 'enableAchievements',
@@ -431,7 +511,7 @@ export const SETTINGS: SettingDef[] = [
     group: 'features',
     label: 'Show local achievements',
     help: 'On by default. Recognize evidence-backed local usage milestones and show the Achievements tab. Turning it off hides the tab and stops new grants without deleting existing badges.',
-    providers: ['claude', 'codex'],
+    providers: ['claude', 'codex', 'antigravity'],
   },
   {
     key: 'showAchievementNotices',
@@ -441,7 +521,7 @@ export const SETTINGS: SettingDef[] = [
     group: 'features',
     label: 'Show achievement notices',
     help: 'Show brief in-panel unlock notices. Turning them off keeps achievements and unread records.',
-    providers: ['claude', 'codex'],
+    providers: ['claude', 'codex', 'antigravity'],
   },
   {
     key: 'showCostliestMessages',
@@ -450,26 +530,26 @@ export const SETTINGS: SettingDef[] = [
     storage: 'state',
     group: 'features',
     label: 'Show "top 10 costliest messages"',
-    help: 'Off by default. Adds a panel on the Content tab that ranks your single most expensive turns and, on expand, shows the prompt that triggered each (plus a cost split so you can tell a cache miss from a long answer). It reads and displays your own prompt text, so it stays opt-in.',
+    help: 'Off by default. Adds a panel on the Insights tab that ranks your single most expensive turns and, on expand, shows the prompt that triggered each (plus a cost split so you can tell a cache miss from a long answer). It reads and displays your own prompt text, so it stays opt-in.',
   },
   {
     key: 'showUsageThroughput', type: 'boolean', default: false, storage: 'state', group: 'features',
-    providers: ['claude', 'codex'], label: 'Output per elapsed hour',
+    providers: ['claude', 'codex', 'antigravity'], label: 'Output per elapsed hour',
     help: 'Off by default. Uses existing numeric aggregates only; no extra scans, collection or requests.',
   },
   {
     key: 'showUsageChange', type: 'boolean', default: false, storage: 'state', group: 'features',
-    providers: ['claude', 'codex'], label: 'Usage change breakdown',
+    providers: ['claude', 'codex', 'antigravity'], label: 'Usage change breakdown',
     help: 'Off by default. Uses existing numeric aggregates only; no extra scans, collection or requests.',
   },
   {
     key: 'showInsights',
     type: 'boolean',
-    default: false,
+    default: true,
     storage: 'state',
     group: 'features',
     label: 'Show experimental insights',
-    help: 'Off by default. Adds an "Experimental insights" section to the Content tab — our own estimates from your local logs (e.g. a cache-churn bill: $ spent re-writing cache after model switches / idle gaps). These are computed heuristics, not standardized metrics, so they stay opt-in and are labelled as estimates.',
+    help: 'On by default. Adds an "Experimental insights" section to the Insights tab — local estimates from your logs (cache-churn bill, cache warmth by model, big one-shots, active hours, skill ROI, and numeric top-spend breakdown). These are computed heuristics, not standardized metrics, and stay labelled as estimates.',
   },
   {
     key: 'enableSessionActions',
@@ -479,6 +559,54 @@ export const SETTINGS: SettingDef[] = [
     group: 'features',
     label: 'Enable session resume & delete actions',
     help: 'Off by default. When on, the Sessions tab shows Resume and Delete buttons. Both ACT on your Claude Code — resume reopens a conversation (and reloads it into context), delete moves its log file to the OS trash — which is at odds with this extension being read-only, so they stay opt-in together.',
+  },
+  {
+    key: 'enableSidebarCompanion',
+    type: 'boolean',
+    default: false,
+    optIn: true,
+    storage: 'state',
+    group: 'features',
+    label: 'Show sidebar companion',
+    help: 'Show a compact usage and quota view in the VS Code sidebar.',
+    providers: ['claude', 'codex', 'antigravity'],
+  },
+  {
+    key: 'dailyBudgetUsd',
+    type: 'number',
+    default: 0,
+    min: 0,
+    max: 100000,
+    step: 1,
+    storage: 'state',
+    group: 'features',
+    label: 'Daily spending budget (USD)',
+    help: 'Show a daily budget progress bar in Overview when greater than 0. Set to 0 to hide.',
+    providers: ['claude', 'codex', 'antigravity'],
+  },
+  {
+    key: 'monthlyBudgetUsd',
+    type: 'number',
+    default: 0,
+    min: 0,
+    max: 1000000,
+    step: 5,
+    storage: 'state',
+    group: 'features',
+    label: 'Monthly spending budget (USD)',
+    help: 'Show a monthly budget progress bar in Overview when greater than 0. Set to 0 to hide.',
+    providers: ['claude', 'codex', 'antigravity'],
+  },
+  {
+    key: 'budgetAlertNotifications',
+    type: 'boolean',
+    default: false,
+    optIn: true,
+    storage: 'state',
+    group: 'features',
+    label: 'Notify on budget and quota thresholds',
+    help: 'Off by default. Show a VS Code notification once per cycle when daily/monthly budgets reach 80%/100%, live quotas reach 80%/95%, or 5h quota is projected to cap before reset.',
+    providers: ['claude', 'codex', 'antigravity'],
   },
   {
     key: 'showConversationViewer',
@@ -498,9 +626,9 @@ export const SETTINGS: SettingDef[] = [
     label: 'Timezone for dates',
     help: 'Pick a common zone or a UTC offset (every offset is covered), or the system default. Labels show the current UTC offset.',
     enumValues: TIMEZONE_VALUES,
-    enumLabels: TIMEZONE_LABELS,
-    enumGroups: TIMEZONE_GROUPS,
-    providers: ['claude', 'codex'],
+    get enumLabels() { return getTimezoneOptions().labels; },
+    get enumGroups() { return getTimezoneOptions().groups; },
+    providers: ['claude', 'codex', 'antigravity'],
   },
   {
     key: 'projectGroupingMode',
@@ -521,10 +649,50 @@ export const SETTINGS: SettingDef[] = [
     storage: 'state',
     group: 'statusBar',
     label: 'Status-bar provider',
-    help: 'Auto prefers Claude when both providers have data.',
-    enumValues: ['auto', 'claude', 'codex'],
-    enumLabels: ['Auto', 'Claude', 'Codex'],
-    providers: ['claude', 'codex'],
+    help: 'Auto prefers Claude, then Codex, then Antigravity. Combinations show only enabled providers.',
+    enumValues: [
+      'auto', 'claude', 'codex', 'antigravity',
+      'claude+codex', 'claude+antigravity', 'codex+antigravity', 'claude+codex+antigravity',
+    ],
+    enumLabels: [
+      'Auto', 'Claude', 'Codex', 'Antigravity',
+      'Claude + Codex', 'Claude + Antigravity', 'Codex + Antigravity', 'Claude + Codex + Antigravity',
+    ],
+    providers: ['claude', 'codex', 'antigravity'],
+  },
+  {
+    key: 'statusBarMultiMetric',
+    type: 'enum',
+    default: 'weekly',
+    storage: 'state',
+    group: 'statusBar',
+    label: 'Metric for combined providers',
+    help: 'Applies only to combinations. Choosing a metric leaves quota tracking unchanged.',
+    enumValues: ['weekly', 'fiveHour', 'usage'],
+    enumLabels: ['Weekly quota used (%)', '5-hour quota used (%)', 'Provider usage metrics'],
+    providers: ['claude', 'codex', 'antigravity'],
+  },
+  {
+    key: 'statusBarHoverQuickActions',
+    type: 'boolean',
+    default: false,
+    optIn: true,
+    storage: 'state',
+    group: 'statusBar',
+    label: 'Status bar hover actions',
+    help: 'Refresh usage or quotas, switch providers, or open dashboard settings from the hover.',
+    providers: ['claude', 'codex', 'antigravity'],
+  },
+  {
+    key: 'statusBarHoverMultiProvider',
+    type: 'boolean',
+    default: false,
+    optIn: true,
+    storage: 'state',
+    group: 'statusBar',
+    label: 'All providers in status bar hover',
+    help: 'Compare today’s cost, tokens, and remaining quota for enabled providers.',
+    providers: ['claude', 'codex', 'antigravity'],
   },
   {
     key: 'codex.statusMetric',
@@ -545,12 +713,25 @@ export const SETTINGS: SettingDef[] = [
     help: 'Empty keeps the current metric. Example: CX | In {input} | Out {output} | Cache {cacheHitRate}%. Fields: {input}, {output}, {cachedInput}, {cacheHitRate}, {processed}. Input includes cached input; cache rate is cached/input. Unavailable values show —. Plain text only; maximum 120 characters.',
   },
   {
+    key: 'antigravity.statusMetric',
+    type: 'enum',
+    default: 'cost',
+    storage: 'state',
+    group: 'statusBar',
+    label: 'Antigravity status metric',
+    help: "Today's API-equivalent cost (falls back to tokens if unpriced), processed tokens, uncached usage, or output tokens.",
+    enumValues: ['cost', 'processed', 'fresh', 'output'],
+    enumLabels: ['API-equivalent cost', 'Processed tokens', 'Uncached tokens', 'Output tokens'],
+    providers: ['antigravity'],
+  },
+  {
     key: 'showCost',
     type: 'boolean',
     default: true,
     storage: 'state',
     group: 'statusBar',
     label: "Show today's cost / tokens",
+    providers: ['claude', 'antigravity'],
   },
   {
     key: 'statusBarMetric',
@@ -591,6 +772,7 @@ export const SETTINGS: SettingDef[] = [
     storage: 'state',
     group: 'statusBar',
     label: 'Show 5h / weekly quota',
+    providers: ['claude', 'codex', 'antigravity'],
   },
   {
     key: 'showWeeklyQuotaPace',
@@ -624,6 +806,7 @@ export const SETTINGS: SettingDef[] = [
     group: 'statusBar',
     label: 'Quota: 5-hour window only',
     help: 'Show only the 5-hour quota in the status bar, hiding the weekly figures (reset details stay in the tooltip).',
+    providers: ['claude', 'antigravity'],
   },
   {
     // Append the 5h / weekly reset countdown to the status-bar quota item.
@@ -634,6 +817,7 @@ export const SETTINGS: SettingDef[] = [
     group: 'statusBar',
     label: 'Quota: show reset countdown',
     help: 'Append a compact reset countdown in the status bar (5h 6% ↻4.8h). Off keeps it clean (5h 6% · wk 1%); the tooltip always shows full reset times.',
+    providers: ['claude', 'antigravity'],
   },
   {
     // Format of the reset countdown appended by showResetInStatusBar (#74).
@@ -646,6 +830,7 @@ export const SETTINGS: SettingDef[] = [
     help: 'Only applies when "Quota: show reset countdown" is on. Decimal (4.8h / 1.6d), whole units (4h 48m / 1d 14h), or your computer\'s local clock time / date (18:20 / 2026-07-22).',
     enumValues: ['decimal', 'units', 'clock'],
     enumLabels: ['Decimal (4.8h / 1.6d)', 'Units (4h 48m / 1d 14h)', 'Local time (18:20 / 2026-07-22)'],
+    providers: ['claude', 'antigravity'],
   },
   {
     // Explicit status-bar layout replacing the built-in one; grammar in quotaFormat.ts.
@@ -655,7 +840,7 @@ export const SETTINGS: SettingDef[] = [
     storage: 'state',
     group: 'statusBar',
     label: 'Quota: status bar format',
-    help: 'Empty keeps the built-in layout (5h 6% · wk 1%). Otherwise: {5h.pct}, {wk.pct} (or {7d.pct}) and {model:Fable.pct}, each also taking .reset and .label — e.g. "{5h.pct} | {7d.pct} · {model:Fable.pct}". A window your plan does not report renders empty. .reset can name its own style: {5h.reset:units}, :decimal, :clock or :at (wall clock).',
+    help: 'Empty keeps the built-in layout (5h 6% · wk 1%). Otherwise: {5h.pct}, {wk.pct} (or {7d.pct}) and {model:Fable.pct}, each also taking .reset and .label, plus {5h_eta} (or {5h.eta}) for projected 5h hit-cap countdown — e.g. "{5h.pct} · cap {5h_eta} | {7d.pct}". A window your plan does not report (or idle ETA) renders empty. .reset/.eta can name a style: :units, :decimal, :clock or :at (wall clock).',
     maxLength: 120,
   },
   {
@@ -685,6 +870,7 @@ export const SETTINGS: SettingDef[] = [
     type: 'number',
     default: 60,
     storage: 'state',
+    mirrorConfig: true,
     group: 'data',
     label: 'Refresh interval (s)',
     min: 30,
@@ -695,6 +881,7 @@ export const SETTINGS: SettingDef[] = [
     type: 'enum',
     default: '2',
     storage: 'state',
+    mirrorConfig: true,
     group: 'data',
     label: 'Live refresh delay',
     help: 'Wait after the last local JSONL change before refreshing (quiet debounce; each new event restarts the delay). No API call is made; quota fetches are throttled separately. Off disables watching, and 60–300s is the lowest-CPU option for large histories.',
@@ -711,7 +898,19 @@ export const SETTINGS: SettingDef[] = [
     group: 'data',
     label: 'Dashboard auto-refresh',
     help: 'Auto-refresh the dashboard as new usage lands. Off = manual refresh only (the status bar still updates).',
-    providers: ['claude', 'codex'],
+    providers: ['claude', 'codex', 'antigravity'],
+  },
+  {
+    key: 'customModelPricing',
+    type: 'string',
+    default: '',
+    storage: 'state',
+    group: 'data',
+    multiline: true,
+    maxLength: 16_384,
+    label: 'Custom model pricing (USD / 1M tokens)',
+    help: 'Optional JSON map for custom/unpriced or gateway models (supports 0 / "ignore" and prefix wildcards), e.g. {"gateway/*":0,"gemini-4-neon":{"input":3,"output":15,"cacheRead":0.15}}.',
+    providers: ['claude', 'codex', 'antigravity'],
   },
   {
     key: 'enableContentAnalysis',
@@ -719,7 +918,7 @@ export const SETTINGS: SettingDef[] = [
     default: true,
     storage: 'state',
     group: 'data',
-    label: 'Content analysis (Content tab)',
+    label: 'Content analysis (Insights tab)',
     help: 'Disable to skip the CPU-heavy text scan.',
   },
   {
@@ -820,7 +1019,7 @@ export const SETTINGS: SettingDef[] = [
     storage: 'state',
     group: 'advice',
     label: 'Enable Usage Optimizer',
-    help: 'Show the opt-in Optimizer card on the Content tab. Its user-draft-only request is previewed before a separate Send action.',
+    help: 'Show the opt-in Optimizer card on the Insights tab. Its user-draft-only request is previewed before a separate Send action.',
   },
 ];
 
@@ -834,7 +1033,7 @@ export const OWNED_SETTING_GLOBAL_STATE_KEYS: readonly string[] = [
 
 /** Only these still-registered configuration keys may be updated through VS Code. */
 export const REGISTERED_CONFIGURATION_SETTING_KEYS: readonly string[] = SETTINGS
-  .filter((definition) => definition.storage === 'config')
+  .filter((definition) => definition.storage === 'config' || definition.mirrorConfig)
   .map((definition) => definition.key);
 
 /** Current and released keys inspected before a local-data clear. */
@@ -1079,6 +1278,39 @@ export class SettingsStore {
     return vscode.workspace.getConfiguration('claudeCodeUsage');
   }
 
+  private explicitMirroredConfigValue(def: SettingDef): boolean | number | string | undefined {
+    if (!def.mirrorConfig) return undefined;
+    const cfg = this.cfg();
+    const inspected = typeof cfg?.inspect === 'function' ? cfg.inspect<unknown>(def.key) : undefined;
+    const raw = inspected?.workspaceFolderValue ?? inspected?.workspaceValue ?? inspected?.globalValue;
+    if (raw === undefined) return undefined;
+    if (def.type === 'number') {
+      if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
+      return this.coerce(def, raw);
+    }
+    if (def.type === 'enum') {
+      if (typeof raw !== 'string') return undefined;
+      const allowed = def.enumValues ?? [];
+      return allowed.includes(raw) ? raw : undefined;
+    }
+    if (def.type === 'boolean') {
+      return typeof raw === 'boolean' ? raw : undefined;
+    }
+    return typeof raw === 'string' ? this.coerce(def, raw) : undefined;
+  }
+
+  /** Sync an external VS Code Settings edit for a mirrored key into globalState. Returns true if the effective value changed. */
+  async syncMirroredConfigurationChange(key: string): Promise<boolean> {
+    const def = BY_KEY.get(key);
+    if (!def || !def.mirrorConfig || def.storage !== 'state') return false;
+    const stateKey = STATE_PREFIX + def.key;
+    const current = this.context.globalState.get<unknown>(stateKey);
+    const next = this.explicitMirroredConfigValue(def);
+    if (current === next) return false;
+    await this.context.globalState.update(stateKey, next);
+    return true;
+  }
+
   /** Current value for a key (typed by the caller), with the catalog default. */
   get<T>(key: string): T {
     const def = BY_KEY.get(key);
@@ -1091,17 +1323,70 @@ export class SettingsStore {
     if (def.storage === 'secret') {
       return (this.secretValues.get(def.key) ?? def.default) as unknown as T;
     }
+    if (def.mirrorConfig) {
+      const mirrored = this.explicitMirroredConfigValue(def);
+      if (mirrored !== undefined) return mirrored as T;
+    }
     const compatibleFormat = def.key === 'advice.apiFormat'
       ? this.context.globalState.get<unknown>(ADVICE_FORMAT_MIGRATION_KEY) : undefined;
     const defaultValue = isAdviceFormat(compatibleFormat) ? compatibleFormat : def.default;
-    const value = this.context.globalState.get<T>(
-      STATE_PREFIX + def.key,
-      defaultValue as unknown as T,
-    );
+    const value = this.context.globalState.get<unknown>(STATE_PREFIX + def.key, defaultValue);
+    if (def.optIn) return (value === true) as T;
     if (def.key === 'codex.statusBarUsageFormat') return (isValidCodexUsageFormat(value) ? value.trim() : '') as T;
     return (def.key === 'displayCurrency'
       ? normalizeDisplayCurrencyCode(value)
       : value) as T;
+  }
+
+  exportPreferences(): string {
+    return serializePortableSettings(this.snapshot());
+  }
+
+  /** Validate once, confirm only counts, then write the exact changes that were reviewed. */
+  async importPreferences(
+    json: string,
+    confirm?: (changes: number, excluded: number) => Promise<boolean>,
+  ): Promise<number> {
+    const plan = parsePortableSettingsImport(json, this.snapshot());
+    if (!plan.ok) throw new Error(plan.errorCode);
+    const { changes, excludedKeys } = plan;
+    if (confirm && !await confirm(changes.length, excludedKeys.length)) return 0;
+    const undo: Array<() => Thenable<void>> = [];
+    try {
+      // Apply VS Code configuration last so its change listener observes the new state.
+      const stateFirst = (key: string) => Number(BY_KEY.get(key)?.storage === 'config');
+      for (const { key, from, to } of changes.sort((a, b) => stateFirst(a.key) - stateFirst(b.key))) {
+        const def = BY_KEY.get(key);
+        if (!def || this.get(key) !== from) throw new Error('stale-import');
+        if (def.storage === 'config') {
+          const cfg = this.cfg();
+          const before = cfg.inspect(key)?.globalValue;
+          await this.set(key, to);
+          undo.push(() => cfg.update(key, before, vscode.ConfigurationTarget.Global));
+        } else {
+          const state = this.context.globalState;
+          const before = state.get(STATE_PREFIX + key);
+          const cfg = def.mirrorConfig ? this.cfg() : undefined;
+          const beforeConfig = typeof cfg?.inspect === 'function' ? cfg.inspect(key)?.globalValue : undefined;
+          await this.set(key, to);
+          undo.push(async () => {
+            await state.update(STATE_PREFIX + key, before);
+            if (cfg && typeof cfg.update === 'function') {
+              await cfg.update(key, beforeConfig, vscode.ConfigurationTarget.Global);
+            }
+          });
+        }
+      }
+      return changes.length;
+    } catch (error) {
+      // Restore the original persisted scopes, including absence of an override.
+      let failed = false;
+      for (const restore of undo.reverse()) {
+        try { await restore(); } catch { failed = true; }
+      }
+      if (failed) throw new Error('Could not restore all preferences');
+      throw error;
+    }
   }
 
   /** Persist a value to whichever store owns the key. */
@@ -1111,6 +1396,12 @@ export class SettingsStore {
       throw new Error(`Unknown setting: ${key}`);
     }
     if (key === 'codex.statusBarUsageFormat' && !isValidCodexUsageFormat(value)) return;
+    if (key === 'customModelPricing') {
+      const check = parseCustomModelPricing(String(value));
+      if (!check.ok) {
+        throw new Error(check.error);
+      }
+    }
     const coerced = this.coerce(def, value);
     if (def.storage === 'config') {
       await this.cfg().update(def.key, coerced, vscode.ConfigurationTarget.Global);
@@ -1125,6 +1416,12 @@ export class SettingsStore {
       }
     } else {
       await this.context.globalState.update(STATE_PREFIX + def.key, coerced);
+      if (def.mirrorConfig) {
+        const cfg = this.cfg();
+        if (typeof cfg?.update === 'function') {
+          await cfg.update(def.key, coerced, vscode.ConfigurationTarget.Global);
+        }
+      }
     }
   }
 
@@ -1141,6 +1438,13 @@ export class SettingsStore {
       this.secretValues.delete(def.key);
     } else {
       await this.context.globalState.update(STATE_PREFIX + def.key, undefined);
+      if (def.mirrorConfig) {
+        const cfg = this.cfg();
+        if (typeof cfg?.inspect === 'function' && typeof cfg?.update === 'function' &&
+            cfg.inspect(def.key)?.globalValue !== undefined) {
+          await cfg.update(def.key, undefined, vscode.ConfigurationTarget.Global);
+        }
+      }
     }
   }
 
@@ -1203,7 +1507,7 @@ export class SettingsStore {
       // plaintext migration source. Remove only this exact key.
       await this.context.globalState.update(STATE_PREFIX + def.key, undefined);
     }
-    if (def.storage === 'config') {
+    if (def.storage === 'config' || def.mirrorConfig) {
       await this.clearRegisteredConfigurationScopes(def.key);
     }
   }
@@ -1223,7 +1527,7 @@ export class SettingsStore {
         throw new Error('settings-local-data-clear:secret-postcondition-failed');
       }
       if (
-        definition.storage === 'config' &&
+        (definition.storage === 'config' || definition.mirrorConfig) &&
         this.explicitConfigurationScopes(definition.key).length > 0
       ) {
         throw new Error('settings-local-data-clear:configuration-postcondition-failed');
@@ -1285,7 +1589,7 @@ export class SettingsStore {
   /** Clamp/validate a value against the def so the panel can't store garbage. */
   private coerce(def: SettingDef, value: boolean | number | string): boolean | number | string {
     if (def.type === 'boolean') {
-      return !!value;
+      return def.optIn ? value === true : !!value;
     }
     if (def.type === 'number') {
       let n = typeof value === 'number'
@@ -1351,10 +1655,11 @@ export class SettingsStore {
         continue;
       }
       const info = cfg.inspect(def.key);
-      const userVal =
-        info?.globalValue ??
-        info?.workspaceFolderValue ??
-        info?.workspaceValue;
+      // A repository's settings.json must not choose what runs or where data is sent.
+      const userVal = info?.globalValue ??
+        (/^(advice|antigravity|openrouter)\./.test(def.key)
+          ? undefined
+          : info?.workspaceFolderValue ?? info?.workspaceValue);
       if (userVal !== undefined) {
         await this.context.globalState.update(STATE_PREFIX + def.key, this.coerce(def, userVal as never));
       }

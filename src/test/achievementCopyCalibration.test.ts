@@ -11,6 +11,9 @@ import { LONG_TERM_ACHIEVEMENT_DEFINITIONS } from '../achievementLongTerm';
 // Semantic markers rather than whole-string snapshots: concise translations may
 // change, but the qualification and evidence boundaries must remain visible.
 const localeMarkers = {
+  tr: { closed: /tamamlanmış/, output: /sıfırdan büyük çıkış/, each: /her|başına/, monday: /pazartesi/,
+    zero: /Sıfır kullanım haftaları/, first: /ilk olay haftası/, retention: /Silinen veya döndürülen günlükler/, gaps: /boşluk/ },
+
   en: { closed: /closed/, output: /positive output/, each: /each/, monday: /Monday/,
     zero: /zero weeks/, first: /first event week/, retention: /deleted\/rotated logs/i, gaps: /gaps/ },
   'zh-CN': { closed: /已结束/, output: /正输出/, each: /各|每/, monday: /周一/,
@@ -27,14 +30,21 @@ const localeMarkers = {
     zero: /semanas zeradas/, first: /primeira semana com evento/, retention: /logs apagados\/rotacionados/i, gaps: /lacunas/ },
   id: { closed: /berakhir/, output: /keluaran positif/, each: /masing-masing|setiap/, monday: /Senin/,
     zero: /pekan nol/, first: /pekan event pertama/, retention: /log dihapus\/dirotasi/i, gaps: /celah/ },
+  fr: { closed: /clos/, output: /sortie positive/, each: /chacun/, monday: /lundi/,
+    zero: /semaines à zéro/, first: /semaine du premier événement/, retention: /journaux supprimés ou archivés/, gaps: /trous/ },
 } as const;
 
-const million = /1M\+|100\s*万|100萬|100만\+|1 milhão\+|1 juta\+/;
+const million = /1M\+|100\s*万|100萬|100만\+|1 milhão\+|1 juta\+|1 Mn/;
 
 // Detail copy has numeric minima; card units only identify the qualified object.
 // Bind quantities to their metric as well as checking scope: swapping processed
 // and output amounts must fail even when both numbers and words remain present.
 const conditionMarkers = {
+  tr: { each: /[Hh]er/, processed: /işlenen/, output: /çıkış/, and: /ve/,
+    task: /görev/, child: /farklı alt ajan/, mainOutput: /Ana oturum da çıkış üretmeli/,
+    model: /tanınan.*farklı model/, effort: /Her düzeyde/, effortTasks: /Yalnızca o düzeyde çıkış üreten görevler/,
+    family: /Tanınan her aile/, aliases: /takma adları bir kez sayılır/, evidence: /doğrulanmış, yinelenmeyen/, excluded: /Onay inceleyicileri hariçtir/ },
+
   en: { each: /[Ee]ach|Per/, processed: /processed/, output: /output/, and: /\band\b/,
     task: /task/, child: /distinct subagents?/, mainOutput: /main session[^.]*has output/,
     model: /distinct recognized models/, effort: /effort tier/, effortTasks: /tasks with output in that tier/,
@@ -67,6 +77,10 @@ const conditionMarkers = {
     task: /tugas/, child: /subagen berbeda/, mainOutput: /sesi utama memiliki output/,
     model: /model dikenali yang berbeda/, effort: /tingkat upaya/, effortTasks: /hanya tugas dengan output pada tingkat itu/,
     family: /keluarga dikenali/, aliases: /Alias[^.]*dihitung sekali/, evidence: /terverifikasi dan dideduplikasi/, excluded: /peninjau persetujuan dikecualikan/ },
+  fr: { each: /[Pp]ar|[Cc]haque/, processed: /traités/, output: /sortie/, and: /\bet\b/,
+    task: /tâche/, child: /sous-agents? distincts?/, mainOutput: /session principale a une sortie/,
+    model: /modèles reconnus distincts/, effort: /niveau d’effort/, effortTasks: /tâches avec sortie à ce niveau/,
+    family: /famille reconnue/, aliases: /[Aa]lias[^.]*comptent une seule fois/, evidence: /vérifiée et dédupliquée/, excluded: /relecteurs d’approbation exclus/ },
 } as const;
 
 type Locale = keyof typeof localeMarkers;
@@ -77,7 +91,7 @@ function assertMinimum(text: string, quantity: string): void {
 
 function assertMetricMinimum(locale: Locale, text: string, quantity: string, metric: RegExp): void {
   const minimum = `≥\\s*${quantity}(?![\\dA-Za-z])`;
-  const quantityFirst = ['en', 'de-DE', 'pt-BR', 'id'].includes(locale);
+  const quantityFirst = ['en', 'de-DE', 'pt-BR', 'id', 'tr', 'fr'].includes(locale);
   assert.match(text, new RegExp(quantityFirst
     ? `${minimum}[^≥.;；。]*${metric.source}`
     : `${metric.source}\\s*${minimum}`), `${quantity} must qualify ${metric.source}`);
@@ -92,6 +106,8 @@ function assertTokenPair(locale: Locale, text: string, processed: string, output
 }
 
 const modelExperienceMarkers = {
+  tr: [/Görev başına model/, /Çok modelli görevler/, /Aynı oturumda/],
+
   en: [/Models in one task/, /Multi-model tasks/, /same-session/],
   'zh-CN': [/同任务模型/, /多模型任务/, /同会话/],
   'zh-TW': [/同任務模型/, /多模型任務/, /同會話/],
@@ -100,22 +116,40 @@ const modelExperienceMarkers = {
   ko: [/한 작업의 모델/, /다중 모델 작업/, /같은 세션/],
   'pt-BR': [/Modelos por tarefa/, /Tarefas multimodelo/, /mesma sessão/],
   id: [/Model dalam satu tugas/, /Tugas multimodel/, /sesi yang sama/],
+  fr: [/Modèles dans une tâche/, /Tâches multi-modèles/, /même session/],
 } as const;
 
-test('copy covers exactly eight public locales and the current rule and artwork identities', () => {
+test('copy covers exactly ten public locales and the current rule and artwork identities', () => {
   assert.deepEqual(Object.keys(ACHIEVEMENT_COPY).sort(), Object.keys(localeMarkers).sort());
   const legacyIds = ACHIEVEMENT_DEFINITIONS.filter(row => isLegacyAchievementId(row.id)).map(row => row.id);
   const moneyIds = API_ACHIEVEMENT_DEFINITIONS.map(row => row.id);
+  const antigravityNonMoneyBaseIds = ACHIEVEMENT_DEFINITIONS
+    .filter(row => (row.group === 'antigravity' || row.id.startsWith('tri-provider-')) &&
+      !API_ACHIEVEMENT_DEFINITIONS.some(money => money.id === row.id) &&
+      !LONG_TERM_ACHIEVEMENT_DEFINITIONS.some(longTerm => longTerm.id === row.id))
+    .map(row => row.id);
   assert.equal(legacyIds.length, 124, 'the V1 allowlist stays frozen');
-  assert.equal(moneyIds.length, 24);
+  assert.equal(moneyIds.length, 36);
+  const claudeWorkStyleBaseIds = ACHIEVEMENT_DEFINITIONS
+    .filter(row => row.group === 'claude' &&
+      /^(?:claude-cache-mastery-|claude-subagent-orchestrator-|claude-effort-spectrum-|claude-skill-craft-)/.test(row.id) &&
+      !LONG_TERM_ACHIEVEMENT_DEFINITIONS.some(longTerm => longTerm.id === row.id))
+    .map(row => row.id);
+  assert.equal(antigravityNonMoneyBaseIds.length, 34);
+  assert.equal(claudeWorkStyleBaseIds.length, 12);
   assert.deepEqual(ACHIEVEMENT_DEFINITIONS.map(row => row.id).sort(),
-    [...legacyIds, ...moneyIds, ...LONG_TERM_ACHIEVEMENT_DEFINITIONS.map(row=>row.id)].sort());
+    [...legacyIds, ...moneyIds, ...LONG_TERM_ACHIEVEMENT_DEFINITIONS.map(row=>row.id), ...antigravityNonMoneyBaseIds, ...claudeWorkStyleBaseIds].sort());
   const seriesFor = new Map(Object.entries(ACHIEVEMENT_SERIES).flatMap(([key, ids]) => ids.map(id => [id, key] as const)));
   const artworkKeys = new Set(ACHIEVEMENT_DEFINITIONS.map(row => seriesFor.get(row.id) ?? row.id));
   const legacyArtworkKeys = new Set(legacyIds.map(id => seriesFor.get(id) ?? id));
-  assert.equal(Object.keys(API_ACHIEVEMENT_SERIES).length, 6);
+  const antigravityNonMoneyArtworkKeys = new Set(antigravityNonMoneyBaseIds.map(id => seriesFor.get(id) ?? id));
+  const claudeWorkStyleArtworkKeys = new Set(claudeWorkStyleBaseIds.map(id => seriesFor.get(id) ?? id));
+  assert.equal(Object.keys(API_ACHIEVEMENT_SERIES).length, 9);
   assert.equal(legacyArtworkKeys.size, 46);
-  assert.deepEqual([...artworkKeys].sort(), [...legacyArtworkKeys, ...Object.keys(API_ACHIEVEMENT_SERIES)].sort());
+  assert.equal(antigravityNonMoneyArtworkKeys.size, 12);
+  assert.equal(claudeWorkStyleArtworkKeys.size, 4);
+  assert.deepEqual([...artworkKeys].sort(),
+    [...legacyArtworkKeys, ...Object.keys(API_ACHIEVEMENT_SERIES), ...antigravityNonMoneyArtworkKeys, ...claudeWorkStyleArtworkKeys].sort());
   assert.equal(achievementCopyFor('unsupported'), ACHIEVEMENT_COPY.en);
 });
 
@@ -251,6 +285,7 @@ for (const locale of Object.keys(localeMarkers) as Array<keyof typeof localeMark
     assert.match(copy.units.weeks, /4\+/);
     assert.match(copy.units.weeks, markers.closed);
     assert.match(copy.units.weeks, markers.each);
+    if (locale === 'fr') assert.match(copy.units.weeks, /jours, chacun avec/);
     assert.match(copy.units.weeks, million);
     assert.match(copy.units.weeks, markers.output);
     assert.match(copy.units.weeks, markers.monday);

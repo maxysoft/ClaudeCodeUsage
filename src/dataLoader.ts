@@ -4,7 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 // Removed tinyglobby dependency - using native fs instead
 // Removed zod dependency - using native validation instead
-import { calculateCostBreakdown, getModelRatesPerMillion } from './pricing';
+import { calculateCostBreakdown, calculateCostBreakdownDetailed, getModelRatesPerMillion } from './pricing';
 import { addClaudeReferenceUsage, claudeReferenceUsage, hasKnownClaudeCacheCreationShape, normalizeClaudeNativeUsage } from './claudeReferenceUsage';
 import { detachedPromptPrefix } from './promptDedup';
 import {
@@ -12,7 +12,8 @@ import {
   monthKeyInZone,
   rollingDayKeysFromDayKey,
 } from './dateKeys';
-import { I18n } from './i18n';
+import { getTimezone } from './timeZoneState';
+import { dayKeyInRange, type CivilDayRange } from './globalTimeRange';
 import { DayUsage } from './heatmap';
 import { ShareInput, ShareRange, rangeLabel as shareRangeLabel } from './shareCard';
 import { isUnderDir } from './sessionResume';
@@ -22,12 +23,19 @@ import {
   AttributionEntry,
   AttributionScope,
   BranchUsage,
+  ClaudeCompactEvent,
+  ClaudeCostlyMessageCause,
+  ClaudeEffortUsage,
+  ClaudeSessionCostState,
+  ClaudeSessionSubagentSummary,
   ClaudeUsageRecord,
   CostlyMessage,
   ContentAnalysis,
   ContextWindowInfo,
   FrameworkOverheadKind,
   ContentSlice,
+  ProjectGroup,
+  ProjectUsage,
   SessionData,
   SessionToolUse,
   SessionUsage,
@@ -37,6 +45,160 @@ import {
   UsageData,
   WorkflowUsage,
 } from './types';
+
+const ALLOWED_EFFORT_TIERS = new Set(['low', 'medium', 'high', 'xhigh', 'max', 'ultra']);
+const ALLOWED_SPEED_MODES = new Set(['standard', 'fast']);
+const ALLOWED_INFERENCE_GEO = new Set(['global', 'us', 'eu', 'not_available']);
+
+export function normalizeClaudeEffort(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const normalized = value.trim().toLowerCase();
+  return ALLOWED_EFFORT_TIERS.has(normalized) ? normalized : undefined;
+}
+
+export function normalizeClaudeSpeed(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const normalized = value.trim().toLowerCase();
+  return ALLOWED_SPEED_MODES.has(normalized) ? normalized : undefined;
+}
+
+export function normalizeClaudeInferenceGeo(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const normalized = value.trim().toLowerCase();
+  return ALLOWED_INFERENCE_GEO.has(normalized) ? normalized : undefined;
+}
+
+export function extractClaudeThinkingTokens(usage: unknown): number | undefined {
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return undefined;
+  const details = (usage as { output_tokens_details?: unknown }).output_tokens_details;
+  if (!details || typeof details !== 'object' || Array.isArray(details)) return undefined;
+  const raw = (details as { thinking_tokens?: unknown }).thinking_tokens;
+  return typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0 ? raw : undefined;
+}
+
+function nonNegativeFiniteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+export function parseClaudeCostState(parsed: Record<string, unknown>): ClaudeSessionCostState | null {
+  if (parsed.type !== 'cost-state') return null;
+  const apiDuration = nonNegativeFiniteNumber(parsed.totalAPIDuration) ?? 0;
+  const apiNoRetries = nonNegativeFiniteNumber(parsed.totalAPIDurationWithoutRetries);
+  const toolDuration = nonNegativeFiniteNumber(parsed.totalToolDuration) ?? 0;
+  const linesAdded = nonNegativeFiniteNumber(parsed.totalLinesAdded) ?? 0;
+  const linesRemoved = nonNegativeFiniteNumber(parsed.totalLinesRemoved) ?? 0;
+  const totalDuration = nonNegativeFiniteNumber(parsed.totalDuration);
+  const totalCostUSD = nonNegativeFiniteNumber(parsed.totalCostUSD);
+  if (
+    apiDuration === 0 &&
+    toolDuration === 0 &&
+    linesAdded === 0 &&
+    linesRemoved === 0 &&
+    totalCostUSD === undefined
+  ) {
+    return null;
+  }
+  return {
+    totalAPIDuration: apiDuration,
+    ...(apiNoRetries !== undefined ? { totalAPIDurationWithoutRetries: apiNoRetries } : {}),
+    totalToolDuration: toolDuration,
+    totalLinesAdded: linesAdded,
+    totalLinesRemoved: linesRemoved,
+    ...(totalDuration !== undefined ? { totalDuration } : {}),
+    ...(totalCostUSD !== undefined ? { totalCostUSD } : {}),
+  };
+}
+
+export function parseClaudeCompactBoundary(parsed: Record<string, unknown>): ClaudeCompactEvent | null {
+  if (parsed.type !== 'system' || parsed.subtype !== 'compact_boundary') return null;
+  const meta = parsed.compactMetadata;
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
+  const m = meta as Record<string, unknown>;
+  const timestamp = typeof parsed.timestamp === 'string' ? parsed.timestamp : '';
+  const trigger = typeof m.trigger === 'string' && m.trigger.length <= 40 ? m.trigger : undefined;
+  const preTokens = nonNegativeFiniteNumber(m.preTokens);
+  const postTokens = nonNegativeFiniteNumber(m.postTokens);
+  const droppedTokens = nonNegativeFiniteNumber(m.cumulativeDroppedTokens) ??
+    (preTokens !== undefined && postTokens !== undefined && preTokens >= postTokens
+      ? preTokens - postTokens
+      : undefined);
+  const durationMs = nonNegativeFiniteNumber(m.durationMs);
+  return {
+    timestamp,
+    ...(trigger ? { trigger } : {}),
+    ...(preTokens !== undefined ? { preTokens } : {}),
+    ...(postTokens !== undefined ? { postTokens } : {}),
+    ...(droppedTokens !== undefined ? { droppedTokens } : {}),
+    ...(durationMs !== undefined ? { durationMs } : {}),
+  };
+}
+
+export function mergeSessionCostStates(states: readonly ClaudeSessionCostState[]): ClaudeSessionCostState | undefined {
+  if (states.length === 0) return undefined;
+  let totalAPIDuration = 0;
+  let totalAPIDurationWithoutRetries = 0;
+  let hasApiNoRetries = false;
+  let totalToolDuration = 0;
+  let totalLinesAdded = 0;
+  let totalLinesRemoved = 0;
+  let totalDuration = 0;
+  let hasTotalDuration = false;
+  let totalCostUSD = 0;
+  let hasCostUSD = false;
+  for (const state of states) {
+    totalAPIDuration += state.totalAPIDuration;
+    if (state.totalAPIDurationWithoutRetries !== undefined) {
+      totalAPIDurationWithoutRetries += state.totalAPIDurationWithoutRetries;
+      hasApiNoRetries = true;
+    }
+    totalToolDuration += state.totalToolDuration;
+    totalLinesAdded += state.totalLinesAdded;
+    totalLinesRemoved += state.totalLinesRemoved;
+    if (state.totalDuration !== undefined) {
+      totalDuration += state.totalDuration;
+      hasTotalDuration = true;
+    }
+    if (state.totalCostUSD !== undefined) {
+      totalCostUSD += state.totalCostUSD;
+      hasCostUSD = true;
+    }
+  }
+  return {
+    totalAPIDuration,
+    ...(hasApiNoRetries ? { totalAPIDurationWithoutRetries } : {}),
+    totalToolDuration,
+    totalLinesAdded,
+    totalLinesRemoved,
+    ...(hasTotalDuration ? { totalDuration } : {}),
+    ...(hasCostUSD ? { totalCostUSD } : {}),
+  };
+}
+
+export interface ClaudeSessionTelemetrySummary {
+  costState?: ClaudeSessionCostState;
+  compactCount?: number;
+  compactDroppedTokens?: number;
+}
+
+const sessionTelemetryByRecords = new WeakMap<
+  readonly ClaudeUsageRecord[],
+  Map<string, ClaudeSessionTelemetrySummary>
+>();
+
+export function registerClaudeRecordTelemetry(
+  records: readonly ClaudeUsageRecord[],
+  telemetryBySession: Map<string, ClaudeSessionTelemetrySummary>,
+): void {
+  if (telemetryBySession.size > 0) {
+    sessionTelemetryByRecords.set(records, telemetryBySession);
+  }
+}
+
+export function getClaudeRecordTelemetry(
+  records: readonly ClaudeUsageRecord[],
+): Map<string, ClaudeSessionTelemetrySummary> | undefined {
+  return sessionTelemetryByRecords.get(records);
+}
 
 /** In-memory provenance only; never accept this flag from JSONL metadata. */
 type ClaudeSessionEvidenceRecord = ClaudeUsageRecord & { _unownedAgentSession?: true };
@@ -53,6 +215,11 @@ export function tagClaudeSessionEvidence(record: ClaudeUsageRecord, filePath: st
   } else {
     delete tagged._unownedAgentSession;
   }
+}
+
+function hasBillableTokens(data: UsageData): boolean {
+  return data.totalInputTokens + data.totalOutputTokens +
+    data.totalCacheReadTokens + data.totalCacheCreationTokens > 0;
 }
 
 /** One-pass bounds; spreading an unbounded history exceeds V8's argument limit. */
@@ -127,6 +294,14 @@ function usageModelName(value: unknown): string | undefined {
 export function compactUsageRecord(data: ClaudeUsageRecord): ClaudeUsageRecord {
   const sourceUsage = normalizeClaudeNativeUsage(data.message.usage);
   const model = usageModelName(data.message.model);
+  const thinkingTokens = extractClaudeThinkingTokens(sourceUsage);
+  const speed = normalizeClaudeSpeed(sourceUsage.speed);
+  const inferenceGeo = normalizeClaudeInferenceGeo(sourceUsage.inference_geo);
+  const rawAny = data as unknown as Record<string, unknown>;
+  const effort = normalizeClaudeEffort(rawAny.perTurnEffort ?? rawAny.effort ?? data._effort);
+  const advisorModel = usageModelName(rawAny.advisorModel ?? data._advisorModel);
+  const thinkingDurationMs = nonNegativeFiniteNumber(rawAny.thinkingDurationMs ?? data._thinkingDurationMs);
+  const afterCompact = data._afterCompact === true ? true : undefined;
   const usage: ClaudeUsageRecord['message']['usage'] = {
     input_tokens: sourceUsage.input_tokens,
     output_tokens: sourceUsage.output_tokens,
@@ -146,14 +321,10 @@ export function compactUsageRecord(data: ClaudeUsageRecord): ClaudeUsageRecord {
           ? { ephemeral_5m_input_tokens: sourceUsage.cache_creation.ephemeral_5m_input_tokens } : {}),
       },
     } : {}),
-    // speed / inference_geo drive billing multipliers and output_tokens_details
-    // carries exact thinking tokens: dropping them here silently prices fast
-    // mode and US-only inference at standard rates and empties the thinking tile.
-    ...(sourceUsage.speed !== undefined ? { speed: sourceUsage.speed } : {}),
-    ...(sourceUsage.inference_geo !== undefined
-      ? { inference_geo: sourceUsage.inference_geo } : {}),
-    ...(sourceUsage.output_tokens_details !== undefined
-      ? { output_tokens_details: sourceUsage.output_tokens_details } : {}),
+    ...(thinkingTokens !== undefined
+      ? { output_tokens_details: { thinking_tokens: thinkingTokens } } : {}),
+    ...(speed !== undefined ? { speed } : {}),
+    ...(inferenceGeo !== undefined ? { inference_geo: inferenceGeo } : {}),
   };
   return {
     timestamp: data.timestamp,
@@ -166,6 +337,10 @@ export function compactUsageRecord(data: ClaudeUsageRecord): ClaudeUsageRecord {
     ...(data.costUSD !== undefined ? { costUSD: data.costUSD } : {}),
     ...(data.requestId !== undefined ? { requestId: data.requestId } : {}),
     ...(data.isApiErrorMessage !== undefined ? { isApiErrorMessage: data.isApiErrorMessage } : {}),
+    ...(effort !== undefined ? { _effort: effort } : {}),
+    ...(advisorModel !== undefined ? { _advisorModel: advisorModel } : {}),
+    ...(thinkingDurationMs !== undefined ? { _thinkingDurationMs: thinkingDurationMs } : {}),
+    ...(afterCompact ? { _afterCompact: true } : {}),
   };
 }
 
@@ -295,7 +470,7 @@ function localDayKey(timestamp: unknown): string {
   if (typeof timestamp !== 'string') {
     return '';
   }
-  return dayKeyInZone(new Date(timestamp), I18n.getTimezone());
+  return dayKeyInZone(new Date(timestamp), getTimezone());
 }
 
 // Collect an actual user prompt (capped + truncated) for the AI-advice feature.
@@ -387,14 +562,19 @@ function blockText(content: unknown): string {
   return '';
 }
 
-function addToBucket(map: Record<string, AnalysisBucket>, key: string, text: string): void {
+function addToBucket(
+  map: Record<string, AnalysisBucket>,
+  key: string,
+  text: string,
+  precomputedTokens?: number,
+): void {
   if (!text) {
     return;
   }
   if (!ownRecordValue(map, key)) {
     setRecordValue(map, key, { tokens: 0, chars: 0, count: 0 });
   }
-  map[key].tokens += estimateTokens(text);
+  map[key].tokens += precomputedTokens ?? estimateTokens(text);
   map[key].chars += text.length;
   map[key].count += 1;
 }
@@ -418,7 +598,7 @@ function trackPromptTextOrigin(
   acc: AnalysisAcc,
   text: string,
   isSubagentFile: boolean,
-): 'user-authored' | FrameworkOverheadKind {
+): { origin: 'user-authored' | FrameworkOverheadKind; tokens: number } {
   const origin = classifyPromptTextOrigin({
     text,
     isMeta: parsed.isMeta === true,
@@ -432,7 +612,7 @@ function trackPromptTextOrigin(
   } else {
     addFrameworkOverhead(acc, origin, tokens);
   }
-  return origin;
+  return { origin, tokens };
 }
 
 // Accumulate one raw log line into the content analysis.
@@ -499,11 +679,12 @@ export function analyzeLine(parsed: any, acc: AnalysisAcc, isSubagentFile = fals
           continue;
         }
         if (block.type === 'text' && typeof block.text === 'string') {
-          addToBucket(acc.cat, 'assistantText', block.text);
-          totalTokens += estimateTokens(block.text);
+          const est = estimateTokens(block.text);
+          addToBucket(acc.cat, 'assistantText', block.text, est);
+          totalTokens += est;
         } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
-          addToBucket(acc.cat, 'assistantThinking', block.thinking);
           const est = estimateTokens(block.thinking);
+          addToBucket(acc.cat, 'assistantThinking', block.thinking, est);
           thinkingTokens += est;
           totalTokens += est;
           // Thinking happened but the raw text isn't exposed (Fable 5 / Opus 4.8
@@ -540,25 +721,27 @@ export function analyzeLine(parsed: any, acc: AnalysisAcc, isSubagentFile = fals
             });
           }
           const inputJson = JSON.stringify(block.input || {});
-          addToBucket(acc.cat, 'toolCalls', inputJson);
-          totalTokens += estimateTokens(inputJson);
+          const est = estimateTokens(inputJson);
+          addToBucket(acc.cat, 'toolCalls', inputJson, est);
+          totalTokens += est;
         }
       }
       trackThinking(thinkingTokens, totalTokens, hiddenThinking);
     } else if (typeof content === 'string') {
-      addToBucket(acc.cat, 'assistantText', content);
-      trackThinking(0, estimateTokens(content));
+      const est = estimateTokens(content);
+      addToBucket(acc.cat, 'assistantText', content, est);
+      trackThinking(0, est);
     }
   } else if (role === 'user') {
     // Prompt samples must be genuine top-level user messages: nothing from
     // sub-agent logs, meta lines (command echoes) or sidechain dispatches.
     const allowPromptSample = !isSubagentFile && !parsed.isMeta && !parsed.isSidechain;
     if (typeof content === 'string') {
-      const origin = trackPromptTextOrigin(parsed, acc, content, isSubagentFile);
+      const { origin, tokens } = trackPromptTextOrigin(parsed, acc, content, isSubagentFile);
       // Keep the legacy content-category shape stable for the current UI and
       // calibration path. The separate numeric overlay above is the only
       // source for framework-vs-user advice evidence.
-      addToBucket(acc.cat, 'userPrompts', content);
+      addToBucket(acc.cat, 'userPrompts', content, tokens);
       collectCommandUse(acc, content, sessionId, parsed.timestamp);
       if (allowPromptSample && origin === 'user-authored') {
         collectPrompt(acc, cwd, content, Date.parse(parsed.timestamp));
@@ -580,8 +763,8 @@ export function analyzeLine(parsed: any, acc: AnalysisAcc, isSubagentFile = fals
           });
           acc.toolResultEstimatedTokens += toolResultTokens;
           acc.observedInputEstimatedTokens += toolResultTokens + 8;
-          addToBucket(acc.cat, 'toolResults', text);
-          addToBucket(acc.tools, ownRecordValue(acc.toolIdToName, block.tool_use_id) || 'unknown', text);
+          addToBucket(acc.cat, 'toolResults', text, toolResultTokens);
+          addToBucket(acc.tools, ownRecordValue(acc.toolIdToName, block.tool_use_id) || 'unknown', text, toolResultTokens);
           // Count only a fixed structural envelope proxy here; the tool-result
           // body remains in its ordinary consumption bucket and is never
           // mistaken for user-authored prose.
@@ -590,14 +773,13 @@ export function analyzeLine(parsed: any, acc: AnalysisAcc, isSubagentFile = fals
           // its size is the best available estimate of the skill's footprint.
           const skillIdx = ownRecordValue(acc.skillByToolId, block.tool_use_id);
           if (skillIdx !== undefined && acc.skillUses[skillIdx]) {
-            const skillTokens = estimateTokens(text);
-            acc.skillUses[skillIdx].estTokens += skillTokens;
+            acc.skillUses[skillIdx].estTokens += toolResultTokens;
             acc.skillPreambleCounts[skillIdx] = (acc.skillPreambleCounts[skillIdx] ?? 0) + 1;
-            addFrameworkOverhead(acc, 'skill-preamble', skillTokens);
+            addFrameworkOverhead(acc, 'skill-preamble', toolResultTokens);
           }
         } else if (block.type === 'text' && typeof block.text === 'string') {
-          const origin = trackPromptTextOrigin(parsed, acc, block.text, isSubagentFile);
-          addToBucket(acc.cat, 'userPrompts', block.text);
+          const { origin, tokens } = trackPromptTextOrigin(parsed, acc, block.text, isSubagentFile);
+          addToBucket(acc.cat, 'userPrompts', block.text, tokens);
           collectCommandUse(acc, block.text, sessionId, parsed.timestamp);
           if (allowPromptSample && origin === 'user-authored') {
             collectPrompt(acc, cwd, block.text, Date.parse(parsed.timestamp));
@@ -885,6 +1067,18 @@ export class ClaudeDataLoader {
       totalThinkingTokens: 0,
       modelBreakdown: {},
     };
+    let totalThinkingTokens = 0;
+    let thinkingCost = 0;
+    let exactThinkingRecords = 0;
+    let tokens5m = 0;
+    let tokens1h = 0;
+    let cost5m = 0;
+    let cost1h = 0;
+    let hasExplicitCacheSplit = false;
+    const effortBreakdown: Record<string, ClaudeEffortUsage> = {};
+    const advisorInvocations: Record<string, number> = {};
+    let fastModeTurns = 0;
+    let regionalGeoTurns = 0;
 
     for (const record of records) {
       // Synthetic user-prompt markers: count towards Messages and nothing else.
@@ -912,14 +1106,13 @@ export class ClaudeDataLoader {
       }
 
       // Cost split by token type; the total is the sum of the four components.
-      const costParts = calculateCostBreakdown(usage, model, Date.parse(record.timestamp));
+      const costParts = calculateCostBreakdownDetailed(usage, model, record.timestamp);
       const calculatedCost = costParts.input + costParts.output + costParts.cacheWrite + costParts.cacheRead;
 
       data.totalInputTokens += usage.input_tokens;
       data.totalOutputTokens += usage.output_tokens;
       data.totalCacheCreationTokens += usage.cache_creation_input_tokens || 0;
       data.totalCacheReadTokens += usage.cache_read_input_tokens || 0;
-      data.totalThinkingTokens = (data.totalThinkingTokens || 0) + (usage.output_tokens_details?.thinking_tokens || 0);
       data.totalCost += calculatedCost;
       data.costBreakdown.input += costParts.input;
       data.costBreakdown.output += costParts.output;
@@ -927,6 +1120,51 @@ export class ClaudeDataLoader {
       data.costBreakdown.cacheRead += costParts.cacheRead;
       // messageCount intentionally NOT incremented here — it counts the
       // synthetic user-prompt markers above, i.e. messages the user typed.
+
+      const explicitThinking = extractClaudeThinkingTokens(usage);
+      if (explicitThinking !== undefined) {
+        exactThinkingRecords += 1;
+        totalThinkingTokens += costParts.thinkingTokens;
+        thinkingCost += costParts.thinking;
+      }
+      if (usage.cache_creation?.ephemeral_1h_input_tokens !== undefined ||
+          usage.cache_creation?.ephemeral_5m_input_tokens !== undefined) {
+        hasExplicitCacheSplit = true;
+        tokens5m += costParts.tokens5m;
+        tokens1h += costParts.tokens1h;
+        cost5m += costParts.cacheWrite5m;
+        cost1h += costParts.cacheWrite1h;
+      }
+
+      const effort = normalizeClaudeEffort(record._effort);
+      if (effort) {
+        const eff = effortBreakdown[effort] ?? (effortBreakdown[effort] = {
+          inputTokens: 0,
+          outputTokens: 0,
+          thinkingTokens: 0,
+          cacheCreationTokens: 0,
+          cacheReadTokens: 0,
+          cost: 0,
+          count: 0,
+        });
+        eff.inputTokens += usage.input_tokens;
+        eff.outputTokens += usage.output_tokens;
+        eff.thinkingTokens += costParts.thinkingTokens;
+        eff.cacheCreationTokens += usage.cache_creation_input_tokens || 0;
+        eff.cacheReadTokens += usage.cache_read_input_tokens || 0;
+        eff.cost += calculatedCost;
+        eff.count += 1;
+      }
+      const advisor = usageModelName(record._advisorModel);
+      if (advisor) {
+        advisorInvocations[advisor] = (advisorInvocations[advisor] || 0) + 1;
+      }
+      if (usage.speed === 'fast') {
+        fastModeTurns += 1;
+      }
+      if (usage.inference_geo === 'us' || usage.inference_geo === 'eu') {
+        regionalGeoTurns += 1;
+      }
 
       if (!data.modelBreakdown[model]) {
         data.modelBreakdown[model] = {
@@ -950,6 +1188,27 @@ export class ClaudeDataLoader {
       if (reference) {
         modelData.referenceUsage = addClaudeReferenceUsage(modelData.referenceUsage, reference);
       }
+    }
+
+    data.totalThinkingTokens = totalThinkingTokens;
+    if (exactThinkingRecords > 0) {
+      data.exactThinkingRecords = exactThinkingRecords;
+      data.thinkingCost = thinkingCost;
+    }
+    if (hasExplicitCacheSplit && (tokens5m > 0 || tokens1h > 0)) {
+      data.cacheWriteSplit = { tokens5m, tokens1h, cost5m, cost1h };
+    }
+    if (Object.keys(effortBreakdown).length > 0) {
+      data.effortBreakdown = effortBreakdown;
+    }
+    if (Object.keys(advisorInvocations).length > 0) {
+      data.advisorInvocations = advisorInvocations;
+    }
+    if (fastModeTurns > 0) {
+      data.fastModeTurns = fastModeTurns;
+    }
+    if (regionalGeoTurns > 0) {
+      data.regionalGeoTurns = regionalGeoTurns;
     }
 
     return data;
@@ -1068,20 +1327,20 @@ export class ClaudeDataLoader {
     const base = mainThread.length > 0 ? mainThread : pool;
     // Only real assistant requests carry context information — synthetic
     // user-prompt markers and API-error records have zero usage.
-    const withCtx = base.filter((r) => this.recordContextTokens(r) > 0);
-    if (withCtx.length === 0) {
-      return null;
-    }
-
-    let latest = withCtx[0];
-    for (const r of withCtx) {
-      if (new Date(r.timestamp).getTime() > new Date(latest.timestamp).getTime()) {
-        latest = r;
+    let latest: ClaudeUsageRecord | undefined;
+    let latestTime = 0;
+    for (const record of base) {
+      if (this.recordContextTokens(record) <= 0) continue;
+      const time = Date.parse(record.timestamp);
+      if (!latest || time > latestTime) {
+        latest = record;
+        latestTime = time;
       }
     }
+    if (!latest) return null;
     // Show the most-recent session's context on startup too (opening a window
     // in the morning shouldn't blank it). Hide only once it is genuinely stale.
-    if (Date.now() - new Date(latest.timestamp).getTime() > 24 * 60 * 60 * 1000) {
+    if (Date.now() - latestTime > 24 * 60 * 60 * 1000) {
       return null;
     }
 
@@ -1163,7 +1422,7 @@ export class ClaudeDataLoader {
    * exact weekStart timestamp; within it, records group by calendar day in
    * the configured timezone, so day rows line up with the other tabs. */
   static getDailyDataForWeek(records: ClaudeUsageRecord[], weekStart: Date): { date: string; data: UsageData }[] {
-    const tz = I18n.getTimezone();
+    const tz = getTimezone();
     const recordsByDate: Record<string, ClaudeUsageRecord[]> = {};
 
     records.forEach((record) => {
@@ -1209,7 +1468,7 @@ export class ClaudeDataLoader {
       if (!key) {
         continue;
       }
-      const cb = calculateCostBreakdown(u, model, Date.parse(r.timestamp));
+      const cb = calculateCostBreakdown(u, model, r.timestamp);
       const d = daily[key] ?? (daily[key] = { tokens: 0, cost: 0, sessions: 0 });
       d.tokens += tokens;
       d.cost += cb.input + cb.output + cb.cacheWrite + cb.cacheRead;
@@ -1264,7 +1523,7 @@ export class ClaudeDataLoader {
         if (!u || !model || model === '<synthetic>' || r.isApiErrorMessage) {
           continue;
         }
-        const cb = calculateCostBreakdown(u, model, Date.parse(r.timestamp));
+        const cb = calculateCostBreakdownDetailed(u, model, r.timestamp);
         const cost = cb.input + cb.output + cb.cacheWrite + cb.cacheRead;
         const nowMs = Date.parse(r.timestamp);
         const gapMs = prevTurnMs !== undefined && !isNaN(nowMs) ? nowMs - prevTurnMs : undefined;
@@ -1276,6 +1535,21 @@ export class ClaudeDataLoader {
         if (cost <= 0) {
           continue;
         }
+        const cacheCreationTokens = u.cache_creation_input_tokens || 0;
+        const cacheReadTokens = u.cache_read_input_tokens || 0;
+        const inputSide = u.input_tokens + cacheCreationTokens + cacheReadTokens;
+        const hitRate = inputSide > 0 ? cacheReadTokens / inputSide : 0;
+        const causes: ClaudeCostlyMessageCause[] = [];
+        if (hitRate < 0.2 && priorModel && priorModel !== model) causes.push('model-switch-flush');
+        else if (hitRate < 0.2 && gapMs !== undefined && gapMs > 5 * 60_000) causes.push('cold-cache-idle');
+        if (r._afterCompact) causes.push('post-compact-rebuild');
+        if (cb.cacheWrite1h >= cost * 0.25 && cb.tokens1h > 0) causes.push('cache-1h-write');
+        if (cb.thinkingTokens > 0 && cb.thinking >= cost * 0.25) causes.push('heavy-thinking');
+        if (r._effort === 'max' || r._effort === 'xhigh') causes.push('high-effort');
+        if (u.speed === 'fast') causes.push('fast-mode');
+        if (cb.output >= cost * 0.35 && u.output_tokens >= 3000) causes.push('large-output');
+        const hasSplit = u.cache_creation?.ephemeral_1h_input_tokens !== undefined ||
+          u.cache_creation?.ephemeral_5m_input_tokens !== undefined;
         consider({
           timestamp: r.timestamp,
           cost,
@@ -1283,12 +1557,28 @@ export class ClaudeDataLoader {
           prevModel: priorModel,
           inputTokens: u.input_tokens,
           outputTokens: u.output_tokens,
-          cacheCreationTokens: u.cache_creation_input_tokens || 0,
-          cacheReadTokens: u.cache_read_input_tokens || 0,
+          cacheCreationTokens,
+          cacheReadTokens,
           costInput: cb.input,
           costOutput: cb.output,
           costCacheWrite: cb.cacheWrite,
           costCacheRead: cb.cacheRead,
+          ...(hasSplit ? {
+            cacheCreation1hTokens: cb.tokens1h,
+            cacheCreation5mTokens: cb.tokens5m,
+            costCacheWrite1h: cb.cacheWrite1h,
+            costCacheWrite5m: cb.cacheWrite5m,
+          } : {}),
+          ...(cb.thinkingTokens > 0 ? {
+            thinkingTokens: cb.thinkingTokens,
+            costThinking: cb.thinking,
+          } : {}),
+          ...(r._effort ? { effort: r._effort } : {}),
+          ...(u.speed && u.speed !== 'standard' ? { speed: u.speed } : {}),
+          ...(u.inference_geo && (u.inference_geo === 'us' || u.inference_geo === 'eu') ? { inferenceGeo: u.inference_geo } : {}),
+          ...(r._advisorModel ? { advisorModel: r._advisorModel } : {}),
+          ...(r._afterCompact ? { afterCompact: true } : {}),
+          ...(causes.length > 0 ? { causes } : {}),
           model,
           skill: r._skill,
           plugin: r._plugin,
@@ -1811,7 +2101,7 @@ export class ClaudeDataLoader {
         continue;
       }
       const kind: 'skill' | 'plugin' = r._skill ? 'skill' : 'plugin';
-      const cb = calculateCostBreakdown(u, m, Date.parse(r.timestamp));
+      const cb = calculateCostBreakdown(u, m, r.timestamp);
       const cost = cb.input + cb.output + cb.cacheWrite + cb.cacheRead;
       const a = agg[name] ?? (agg[name] = { kind, costUsd: 0, outputTokens: 0, turns: 0 });
       a.costUsd += cost;
@@ -1860,7 +2150,7 @@ export class ClaudeDataLoader {
     scope: string = 'all',
     now: Date = new Date(),
   ): ShareInput {
-    const tz = I18n.getTimezone();
+    const tz = getTimezone();
 
     // Scope filter first (project path or session id).
     let scoped = records;
@@ -1968,7 +2258,11 @@ export class ClaudeDataLoader {
    *   cap, not a "recent" window: the Sessions tab shows all of a normal user's
    *   sessions and narrows them with client-side time / project / model filters.
    */
-  static getSessionBreakdown(records: ClaudeUsageRecord[], limit: number = 1000): ClaudeSessionUsage[] {
+  static getSessionBreakdown(
+    records: ClaudeUsageRecord[], limit: number = 1000, timeZone: string = getTimezone(),
+    includeTokenOnly = false,
+  ): ClaudeSessionUsage[] {
+    const telemetryBySession = getClaudeRecordTelemetry(records);
     // Internal grouping tables have no inherited keys. Public rows/snapshots
     // still use their existing ordinary-object shape.
     const recordsBySession: Record<string, ClaudeUsageRecord[]> = Object.create(null);
@@ -1989,6 +2283,61 @@ export class ClaudeDataLoader {
       const peakContextTokens = sessionRecords.reduce((peak, r) => Math.max(peak, this.recordContextTokens(r)), 0);
 
       const title = sessionRecords.find((r) => r._sessionTitle)?._sessionTitle;
+      const telemetry = telemetryBySession?.get(sessionId);
+
+      // Build parent-child subagent breakdown only when nested agent logs exist.
+      const subagentBuckets = new Map<string, ClaudeUsageRecord[]>();
+      const mainRecords: ClaudeUsageRecord[] = [];
+      const branches = new Set<string>();
+      const firstDay = dayKeyInZone(startTime, timeZone);
+      const oneDay = firstDay === dayKeyInZone(endTime, timeZone);
+      const activeDays = new Set(firstDay ? [firstDay] : []);
+      for (const r of sessionRecords) {
+        const branch = r._gitBranch?.trim();
+        if (branch) branches.add(branch);
+        if (!oneDay) {
+          const day = dayKeyInZone(new Date(r.timestamp), timeZone);
+          if (day) activeDays.add(day);
+        }
+        if (r._agentId) {
+          let list = subagentBuckets.get(r._agentId);
+          if (!list) {
+            list = [];
+            subagentBuckets.set(r._agentId, list);
+          }
+          list.push(r);
+        } else {
+          mainRecords.push(r);
+        }
+      }
+      let mainData: UsageData | undefined;
+      let subagents: ClaudeSessionSubagentSummary[] | undefined;
+      if (subagentBuckets.size > 0) {
+        mainData = this.calculateUsageData(mainRecords);
+        subagents = [...subagentBuckets.entries()]
+          .map(([agentId, agentRecords]): ClaudeSessionSubagentSummary => {
+            const bounds = recordTimestampBounds(agentRecords);
+            const firstAgent = agentRecords[0];
+            return {
+              agentId,
+              agentType: firstAgent._agentType || 'unknown',
+              ...(firstAgent._workflowId ? { workflowId: firstAgent._workflowId } : {}),
+              ...(firstAgent._workflowName ? { workflowName: firstAgent._workflowName } : {}),
+              ...(agentRecords.find((r) => r._agentTask)?._agentTask
+                ? { task: agentRecords.find((r) => r._agentTask)!._agentTask }
+                : {}),
+              startTime: new Date(bounds.first),
+              endTime: new Date(bounds.last),
+              data: this.calculateUsageData(agentRecords),
+            };
+          })
+          .filter((a) => a.data.totalCost > 0 || a.data.totalOutputTokens > 0 || a.data.totalInputTokens > 0)
+          .sort((a, b) => a.startTime.getTime() - b.startTime.getTime());
+        if (subagents.length === 0) {
+          subagents = undefined;
+          mainData = undefined;
+        }
+      }
 
       return {
         sessionId,
@@ -2001,6 +2350,16 @@ export class ClaudeDataLoader {
         peakContextTokens,
         skills: this.sessionToolUse(sessionRecords, (r) => r._skill),
         plugins: this.sessionToolUse(sessionRecords, (r) => r._plugin),
+        ...(branches.size ? { branches: [...branches].sort() } : {}),
+        ...(activeDays.size ? { dayMembership: [...activeDays].sort() } : {}),
+        ...(mainData ? { mainData } : {}),
+        ...(subagents ? { subagents } : {}),
+        ...(telemetry?.costState ? { costState: telemetry.costState } : {}),
+        ...(telemetry?.compactCount ? { compactCount: telemetry.compactCount } : {}),
+        ...(telemetry?.compactDroppedTokens ? { compactDroppedTokens: telemetry.compactDroppedTokens } : {}),
+        ...(sessionRecords.some((r) => !!(r._skill || r._plugin || r._workflowName)) || subagents?.some((a) => !!a.workflowName)
+          ? { hasSkillOrWorkflow: true }
+          : {}),
         ...(sessionRecords.some((r) => (r as ClaudeSessionEvidenceRecord)._unownedAgentSession)
           ? { _unownedAgentSession: true as const } : {}),
       };
@@ -2009,7 +2368,7 @@ export class ClaudeDataLoader {
     return sessions
       // messageCount now means user-typed prompts; keep sessions that have
       // real spend even if no prompt landed in the window (e.g. continuations).
-      .filter((s) => s.data.messageCount > 0 || s.data.totalCost > 0)
+      .filter((s) => s.data.messageCount > 0 || s.data.totalCost > 0 || (includeTokenOnly && hasBillableTokens(s.data)))
       .sort((a, b) => b.endTime.getTime() - a.endTime.getTime())
       .slice(0, limit);
   }
@@ -2258,7 +2617,7 @@ export class ClaudeDataLoader {
     if (this.tokenSum(record) === 0) {
       return 0;
     }
-    const parts = calculateCostBreakdown(record.message.usage, record.message.model, Date.parse(record.timestamp));
+    const parts = calculateCostBreakdown(record.message.usage, record.message.model, record.timestamp);
     return parts.input + parts.output + parts.cacheWrite + parts.cacheRead;
   }
 
@@ -2274,16 +2633,12 @@ export class ClaudeDataLoader {
     analysis: ContentAnalysis | null,
     scope: AttributionScope,
     now: Date = new Date(),
+    dateRange?: CivilDayRange,
   ): UsageAttribution {
-    const timeZone = I18n.getTimezone();
-    const configuredToday = dayKeyInZone(now, timeZone);
-    // `sinceTs` anchors a scope to a real boundary (the quota week start, the
-    // first of the calendar month) instead of a rolling window. It is an EXACT
-    // instant, not a day: the weekly billing window opens mid-day, so snapping
-    // it to its civil day would pull in up to 24h of records that the tab's own
-    // total (getThisWeekData, a `>= weekStart` timestamp filter) excludes — the
-    // card and the headline would then disagree. Rolling scopes below stay
-    // day-keyed. 'all' has no lower bound.
+    const timeZone = getTimezone();
+    const configuredToday = dateRange?.endDayKey ?? dayKeyInZone(now, timeZone);
+    // An exact instant, not a day: the weekly billing window opens mid-day and
+    // must match getThisWeekData, or the card and the tab total disagree.
     const scopeSinceTs = scope.sinceTs;
     const scopeDayKeys =
       scopeSinceTs !== undefined ? undefined
@@ -2293,23 +2648,18 @@ export class ClaudeDataLoader {
       : undefined;
 
     const scoped = records.filter((r) => {
-      if (r._isUserPrompt) {
-        return false;
-      }
-      if (scope.kind === 'session') {
-        return r._sessionId === scope.sessionId;
-      }
-      if (scope.kind === 'project') {
-        return !scope.projectPath || isUnderDir(r._projectPath || '', scope.projectPath);
-      }
+      if (r._isUserPrompt) return false;
+      if (scope.kind === 'session' && r._sessionId !== scope.sessionId) return false;
+      if (scope.kind === 'project' && scope.projectPath && !isUnderDir(r._projectPath || '', scope.projectPath)) return false;
+      const wholeScope = scope.kind === 'session' || scope.kind === 'project';
+      if (wholeScope && !dateRange) return true;
       const t = Date.parse(r.timestamp);
-      if (isNaN(t)) {
-        return false;
-      }
-      if (scopeSinceTs !== undefined) {
-        return t >= scopeSinceTs;
-      }
-      return scopeDayKeys?.has(dayKeyInZone(new Date(t), timeZone)) ?? true;
+      if (isNaN(t)) return false;
+      const day = dayKeyInZone(new Date(t), timeZone);
+      if (dateRange && !dayKeyInRange(day, dateRange)) return false;
+      if (wholeScope) return true;
+      if (scopeSinceTs !== undefined) return t >= scopeSinceTs;
+      return scopeDayKeys?.has(day) ?? true;
     });
 
     // Skill / plugin activation points. A skill's usage share is the weight
@@ -2324,24 +2674,21 @@ export class ClaudeDataLoader {
     const skillW: Record<string, number> = Object.create(null);
     const pluginW: Record<string, number> = Object.create(null);
     if (analysis && analysis.skillUses.length > 0) {
-      let uses = analysis.skillUses;
+      const skillDay = (use: ContentAnalysis['skillUses'][number]): string =>
+        use.ts > 0 && Number.isFinite(use.ts) ? dayKeyInZone(new Date(use.ts), timeZone) : use.day;
+      let uses = dateRange ? analysis.skillUses.filter((use) => dayKeyInRange(skillDay(use), dateRange))
+        : analysis.skillUses;
       if (scope.kind === 'session') {
         uses = uses.filter((u) => u.sessionId === scope.sessionId);
       } else if (scope.kind === 'project') {
         const sessionIds = new Set(scoped.map((r) => r._sessionId));
         uses = uses.filter((u) => sessionIds.has(u.sessionId));
-      } else {
-        uses = uses.filter((u) => {
-          const hasTs = u.ts > 0 && Number.isFinite(u.ts);
-          if (scopeSinceTs !== undefined) {
-            // Match the record filter exactly. Without a usable timestamp, fall
-            // back to the boundary's civil day so a same-day invocation is not
-            // dropped outright.
-            return hasTs ? u.ts >= scopeSinceTs : u.day >= dayKeyInZone(new Date(scopeSinceTs), timeZone);
-          }
-          const currentZoneDay = hasTs ? dayKeyInZone(new Date(u.ts), timeZone) : u.day;
-          return scopeDayKeys ? scopeDayKeys.has(currentZoneDay) : true;
-        });
+      } else if (scopeSinceTs !== undefined) {
+        // Without a usable timestamp, fall back to the boundary's civil day.
+        const sinceDay = dayKeyInZone(new Date(scopeSinceTs), timeZone);
+        uses = uses.filter((u) => u.ts > 0 && Number.isFinite(u.ts) ? u.ts >= scopeSinceTs : u.day >= sinceDay);
+      } else if (scopeDayKeys) {
+        uses = uses.filter((u) => scopeDayKeys.has(skillDay(u)));
       }
       // key → session → earliest invocation ts (skills and plugins separately)
       const skillEarliest: Record<string, Record<string, number>> = Object.create(null);
@@ -2570,6 +2917,18 @@ export class ClaudeDataLoader {
     return originalSegments.slice(0, groupSegCount).join(sep);
   }
 
+  private static gitRootCache = new Map<string, string | null>();
+  private static gitRootCacheExpiresAt = 0;
+
+  /** Shared bounded TTL cache for git-root discovery across refresh ticks. */
+  static sharedGitRootCache(now = Date.now()): Map<string, string | null> {
+    if (now >= this.gitRootCacheExpiresAt || this.gitRootCache.size > 2048) {
+      this.gitRootCache.clear();
+      this.gitRootCacheExpiresAt = now + 5 * 60_000;
+    }
+    return this.gitRootCache;
+  }
+
   /** Resolve the enclosing git repository root for a path, or null. Walks up the tree. */
   static resolveGitRoot(startPath: string, cache: Map<string, string | null>): string | null {
     const visited: string[] = [];
@@ -2607,4 +2966,184 @@ export class ClaudeDataLoader {
     return null;
   }
 
+  /**
+   * Group records by project (working directory), then group those projects by
+   * their enclosing git repository — or, when a project is not inside a repo, by
+   * its top-level project folder. Paths that differ only in case are merged.
+   * @param records All loaded usage records
+   * @param limit Maximum number of project groups to return (default 60)
+   */
+  static getProjectBreakdown(
+    records: ClaudeUsageRecord[],
+    limit: number = 60,
+    mode: 'git' | 'folder' | 'flat' = 'git',
+    knownGroups?: readonly ProjectGroup[],
+  ): ProjectGroup[] {
+    // 1. Group records per project, merging paths that differ only in case.
+    const recordsByKey: Record<string, ClaudeUsageRecord[]> = Object.create(null);
+    const displayPathByKey: Record<string, string> = Object.create(null);
+
+    for (const record of records) {
+      const rawPath = record._projectPath || record._projectName || 'unknown';
+      const key = this.normalizePath(rawPath);
+      if (!recordsByKey[key]) {
+        recordsByKey[key] = [];
+        displayPathByKey[key] = rawPath;
+      }
+      recordsByKey[key].push(record);
+    }
+
+    const keys = Object.keys(recordsByKey);
+    if (keys.length === 0) {
+      return [];
+    }
+
+    // 2. Common root — the grouping fallback for projects not inside a git repo.
+    const segmentLists = keys.map((k) => k.split('/').filter((s) => s.length > 0));
+    const commonRootLen = this.commonPrefixLength(segmentLists);
+
+    // 3. Build a project per key and assign it to a group (git repo, else folder).
+    const groups: Record<
+      string,
+      { records: ClaudeUsageRecord[]; children: ProjectUsage[]; displayPath: string; isGitRepo: boolean }
+    > = Object.create(null);
+    const gitCache = ClaudeDataLoader.sharedGitRootCache();
+    const knownByProject = knownGroups && new Map(knownGroups.flatMap((group) =>
+      group.children.map((project) => [this.normalizePath(project.projectPath), group] as const)));
+
+    keys.forEach((key, idx) => {
+      const projectRecords = recordsByKey[key];
+      const originalPath = displayPathByKey[key];
+      const segments = segmentLists[idx];
+
+      let groupKey: string;
+      let groupDisplayPath: string;
+      let isGitRepo = false;
+
+      const known = knownByProject?.get(key);
+      if (known) {
+        groupKey = this.normalizePath(known.groupPath);
+        groupDisplayPath = known.groupPath;
+        isGitRepo = known.isGitRepo;
+      } else if (mode === 'flat') {
+        // Every working directory is its own group.
+        groupKey = segments.join('/');
+        groupDisplayPath = originalPath;
+      } else {
+        let gitRoot: string | null = null;
+        if (mode === 'git' && !knownByProject) {
+          gitRoot = this.resolveGitRoot(originalPath, gitCache);
+        }
+        if (gitRoot) {
+          groupKey = this.normalizePath(gitRoot);
+          groupDisplayPath = gitRoot;
+          isGitRepo = true;
+        } else {
+          // No git repo (or 'folder' mode): top-level project folder heuristic.
+          const groupLen = commonRootLen === 0 ? segments.length : Math.min(segments.length, commonRootLen + 1);
+          groupKey = segments.slice(0, groupLen).join('/');
+          groupDisplayPath = this.deriveGroupDisplayPath(originalPath, groupKey);
+        }
+      }
+
+      const timestamps = recordTimestampBounds(projectRecords);
+      const first = projectRecords[0];
+      const sessionIds = new Set(projectRecords.map((r) => r._sessionId || 'unknown'));
+      const telemetryBySession = getClaudeRecordTelemetry(records);
+      const projCostStates = telemetryBySession
+        ? [...sessionIds]
+            .map((sid) => telemetryBySession.get(sid)?.costState)
+            .filter((s): s is ClaudeSessionCostState => Boolean(s))
+        : [];
+      const projCostState = mergeSessionCostStates(projCostStates);
+      const project: ProjectUsage = {
+        projectName: first._projectName || 'unknown',
+        projectPath: displayPathByKey[key],
+        sessionCount: sessionIds.size,
+        firstSeen: new Date(timestamps.first),
+        lastSeen: new Date(timestamps.last),
+        data: this.calculateUsageData(projectRecords),
+        ...(projCostState ? { costState: projCostState } : {}),
+      };
+
+      if (!groups[groupKey]) {
+        groups[groupKey] = { records: [], children: [], displayPath: groupDisplayPath, isGitRepo };
+      }
+      for (const record of projectRecords) groups[groupKey].records.push(record);
+      groups[groupKey].children.push(project);
+    });
+
+    // 4. Aggregate each group.
+    const telemetryBySessionForGroup = getClaudeRecordTelemetry(records);
+    const result: ProjectGroup[] = Object.values(groups).map((g) => {
+      const timestamps = recordTimestampBounds(g.records);
+      const sessionIds = new Set(g.records.map((r) => r._sessionId || 'unknown'));
+      const sessionCount = sessionIds.size;
+      const children = g.children.sort((a, b) => b.lastSeen.getTime() - a.lastSeen.getTime());
+      const pathSegments = g.displayPath.split(/[\\/]/).filter((s) => s.length > 0);
+      const groupName = pathSegments.length > 0 ? pathSegments[pathSegments.length - 1] : g.displayPath;
+      const groupCostState = telemetryBySessionForGroup
+        ? mergeSessionCostStates(
+            [...sessionIds]
+              .map((sid) => telemetryBySessionForGroup.get(sid)?.costState)
+              .filter((s): s is ClaudeSessionCostState => Boolean(s)),
+          )
+        : undefined;
+
+      return {
+        groupName,
+        groupPath: g.displayPath,
+        isGitRepo: g.isGitRepo,
+        projectCount: children.length,
+        sessionCount,
+        firstSeen: new Date(timestamps.first),
+        lastSeen: new Date(timestamps.last),
+        data: children.length === 1 ? children[0].data : this.calculateUsageData(g.records),
+        ...(groupCostState ? { costState: groupCostState } : {}),
+        children,
+      };
+    });
+
+    return result
+      .filter((g) => g.data.messageCount > 0 || (knownGroups && hasBillableTokens(g.data)))
+      .sort((a, b) => b.lastSeen.getTime() - a.lastSeen.getTime())
+      .slice(0, limit);
+  }
+
+  /**
+   * Group records by git branch (within each project) and aggregate usage.
+   * Returns branches with billable usage, sorted by cost descending.
+   * @param records All loaded usage records
+   * @param limit Maximum number of branches to return (default 60)
+   */
+  static getBranchBreakdown(records: ClaudeUsageRecord[], limit = 60, includeBillableOnly = false): BranchUsage[] {
+    const byKey: Record<string, ClaudeUsageRecord[]> = {};
+    for (const record of records) {
+      const branch = record._gitBranch && record._gitBranch.trim() !== '' ? record._gitBranch : '-';
+      const key = (record._projectName || 'unknown') + '\u0000' + branch;
+      if (!byKey[key]) {
+        byKey[key] = [];
+      }
+      byKey[key].push(record);
+    }
+
+    const result: BranchUsage[] = Object.values(byKey).map((recs) => {
+      const first = recs[0];
+      const branch = first._gitBranch && first._gitBranch.trim() !== '' ? first._gitBranch : '-';
+      const timestamps = recordTimestampBounds(recs);
+      return {
+        branch,
+        projectName: first._projectName || 'unknown',
+        projectPath: first._projectPath || '',
+        sessionCount: new Set(recs.map((r) => r._sessionId || 'unknown')).size,
+        lastSeen: new Date(timestamps.last),
+        data: this.calculateUsageData(recs),
+      };
+    });
+
+    return result
+      .filter((b) => b.data.messageCount > 0 || (includeBillableOnly && hasBillableTokens(b.data)))
+      .sort((a, b) => b.data.totalCost - a.data.totalCost)
+      .slice(0, limit);
+  }
 }

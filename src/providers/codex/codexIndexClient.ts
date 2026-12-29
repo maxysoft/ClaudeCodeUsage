@@ -1,6 +1,8 @@
 import * as path from 'node:path';
 import { Worker } from 'node:worker_threads';
 
+import { resolveWorkerScript } from '../../workerPath';
+
 import { CodexIndexProgress, CodexIndexV1 } from './codexIndex';
 import { CodexAchievementUsageWindow, copyCodexUsageWindow, copyCodexUsageDelta } from './codexAchievementOrigin';
 import {
@@ -17,7 +19,7 @@ export interface CodexWorkerLike {
     listener: (message: CodexWorkerMessage) => void,
   ): this;
   on(event: 'error', listener: (error: Error) => void): this;
-  on(event: 'exit', listener: (exitCode: number) => void): this;
+  on(event: 'exit', listener: (code: number) => void): this;
   terminate(): Promise<number> | number;
 }
 
@@ -45,7 +47,7 @@ export type CodexWorkerFactory = () => CodexWorkerLike;
 let requestSequence = 0;
 
 function defaultWorkerFactory(): CodexWorkerLike {
-  return new Worker(path.join(__dirname, 'codexIndexWorker.js'));
+  return new Worker(resolveWorkerScript(__dirname, path.join('providers', 'codex', 'codexIndexWorker.js')));
 }
 
 export class CodexIndexClient {
@@ -112,8 +114,12 @@ export class CodexIndexClient {
       finishing: false,
       profile: input.profile ?? 'background',
     };
-    worker.postMessage({ type: 'refresh', requestId, ...input,
-      ...(this.held ? { knownIndexKey: this.held.key } : {}) });
+    try {
+      worker.postMessage({ type: 'refresh', requestId, ...input,
+        ...(this.held ? { knownIndexKey: this.held.key } : {}) });
+    } catch {
+      this.handleWorkerFailure(worker);
+    }
     return promise;
   }
 
@@ -122,10 +128,14 @@ export class CodexIndexClient {
       return;
     }
     this.active.cancelSent = true;
-    this.worker.postMessage({
-      type: 'cancel',
-      requestId: this.active.requestId,
-    });
+    try {
+      this.worker.postMessage({
+        type: 'cancel',
+        requestId: this.active.requestId,
+      });
+    } catch {
+      this.handleWorkerFailure(this.worker);
+    }
   }
 
   async whenIdle(): Promise<void> {
