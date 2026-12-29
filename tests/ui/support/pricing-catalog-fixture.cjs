@@ -3,6 +3,7 @@
 const { ClaudeDataLoader } = require('../../../out/dataLoader.js');
 const { dayKeyInZone, hourKeyInZone } = require('../../../out/dateKeys.js');
 const { codexFixtureIdentityKey } = require('../../../out/test/codexFixtures.js');
+const { LegacyClaudeLoader } = require('../../../out/test/helpers/legacyClaudeLoader.js');
 
 const PRICING_FIXTURE_NOW = Date.parse('2026-12-10T12:00:00Z');
 const DAY = 86_400_000;
@@ -161,14 +162,14 @@ function addPricingCatalogClaudeData(provider, timeZone) {
   const recent = records.filter(({ timestamp }) => Date.parse(timestamp) >= PRICING_FIXTURE_NOW - 29 * DAY);
   const daily = [...byDay].map(([date, rows]) => ({ date, data: usage(rows) }))
     .sort((left, right) => left.date.localeCompare(right.date));
-  const recentDays = ClaudeDataLoader.getDailyDataForMonth(recent);
+  const recentDays = LegacyClaudeLoader.getDailyDataForMonth(recent);
   const hourly = Object.fromEntries(recentDays.map(({ date }) =>
-    [date, ClaudeDataLoader.getHourlyDataForDate(recent, date)],
+    [date, LegacyClaudeLoader.getHourlyDataForDate(recent, date)],
   ));
   provider.updateData(
     { ...todayData, sessionStart: new Date(PRICING_FIXTURE_NOW - 3_600_000), sessionEnd: new Date(PRICING_FIXTURE_NOW) },
-    todayData, usage(recent), usage(records), recentDays, ClaudeDataLoader.getDailyDataForAllTime(records),
-    ClaudeDataLoader.getHourlyDataForToday(records), undefined, undefined, records,
+    todayData, usage(recent), usage(records), recentDays, LegacyClaudeLoader.getDailyDataForAllTime(records),
+    LegacyClaudeLoader.getHourlyDataForToday(records), undefined, undefined, records,
     ClaudeDataLoader.getSessionBreakdown(records), [], null, [], [], [], hourly, null, daily,
   );
 }
