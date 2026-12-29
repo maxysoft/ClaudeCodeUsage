@@ -16,7 +16,7 @@
 #
 #   Manual trigger: Actions → Package Extension → Run workflow
 #     → "tag" job: skipped
-#     → "build" job: runs via workflow_dispatch
+#     → "build" job: runs from the default branch or a v* tag, skipped on any other ref
 #
 # Skip build: include [skip_build] anywhere in the commit message.
 #
@@ -52,7 +52,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     # Run only on default-branch pushes, not on tag pushes or workflow_dispatch.
-    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    if: github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     outputs:
       new_tag: ${{ steps.create_tag.outputs.new_tag }}
       tag_name: ${{ steps.create_tag.outputs.tag_name }}
@@ -93,7 +93,7 @@ jobs:
       !contains(toJSON(github.event.head_commit.message), 'skip_build') &&
       (
         startsWith(github.ref, 'refs/tags/v') ||
-        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) ||
         needs.tag.outputs.new_tag == 'true'
       )
     steps:

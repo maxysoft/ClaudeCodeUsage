@@ -97,6 +97,32 @@ test('publish workflow tags, packages, and releases without any Marketplace/Open
   assert.match(workflow, /"\$CCU_RELEASE_TOOLS\/node_modules\/\.bin\/vsce" package/);
 });
 
+test('publish workflow tags only on a push to main and packages manual runs only from main or a v* tag', () => {
+  const workflow = read('.github/workflows/publish.yml');
+  const condition = pattern => {
+    const expression = workflow.match(pattern)?.[1];
+    assert.ok(expression, `missing condition ${pattern}`);
+    return (github, needs) => runInNewContext(expression, {
+      github, needs, always: () => true, toJSON: value => JSON.stringify(value) ?? 'null',
+      contains: (text, part) => text.includes(part), startsWith: (text, part) => text.startsWith(part),
+      format: (text, value) => text.replace('{0}', value),
+    }, { timeout: 100 });
+  };
+  const tag = condition(/^  tag:\n[\s\S]*?^    if: (.+)$/m);
+  const build = condition(/^  build:\n[\s\S]*?^    if: \|\n((?: {6}.+\n)+)/m);
+  for (const [event_name, ref, new_tag, expected] of [
+    ['push', 'refs/heads/main', 'true', [true, true]],
+    ['push', 'refs/heads/main', 'false', [true, false]],
+    ['push', 'refs/tags/v2.19.1', '', [false, true]],
+    ['workflow_dispatch', 'refs/heads/main', '', [false, true]],
+    ['workflow_dispatch', 'refs/tags/v2.19.1', '', [false, true]],
+    ['workflow_dispatch', 'refs/heads/feature', '', [false, false]],
+  ]) {
+    const github = { event_name, ref, event: { repository: { default_branch: 'main' }, head_commit: {} } };
+    assert.deepEqual([tag(github), build(github, { tag: { outputs: { new_tag } } })], expected, `${event_name} ${ref}`);
+  }
+});
+
 function releaseRouting(source) {
   const workflow = source.split('\n').filter(line => !/^\s*#/.test(line)).join('\n');
   assert.match(workflow, /^on:\n  push:\n    branches: \[main\]\n  pull_request_target:\n    branches: \[main\]\n    types: \[opened, reopened, synchronize, edited, closed\]\n\npermissions:/m);
