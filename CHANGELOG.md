@@ -4,6 +4,15 @@ All notable changes to this fork compared to upstream
 [`jack21/ClaudeCodeUsage`](https://github.com/jack21/ClaudeCodeUsage) (last
 upstream merge: 2.6.3 / `0340693`). Format follows [Keep a Changelog](https://keepachangelog.com).
 
+## [2.19.1] — 2026-12-29
+
+### Fixed
+
+- **Context window of Claude Haiku 5.5** — it is 1M tokens, as Anthropic documents. The extension used 200K, so the context percentage was five times too high.
+- **Advice results for Codex** — the comparison before and after a recommendation no longer stores a perfect quality score that was never measured. Results still show "Quality not measured". Older comparisons are not used any more; the extension builds new ones from recent tasks.
+- **Release notes after an upgrade** — an upgrade straight to a patch release, for example from 2.18.2 to 2.19.1, shows the notes of 2.19.0. Before, it showed none.
+- **Manual package runs on GitHub** — *Run workflow* packages only `main` or a `v*` tag, and no longer creates a tag or a release from `main`.
+
 ## [2.19.0] — 2026-12-29
 
 ### Added (merged from upstream v2.5.2 to v2.6.3)
