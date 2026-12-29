@@ -18,11 +18,19 @@ export interface ResolvedClaudeProfile {
 
 export function claudeQuotaIdentitySignal(
   machineSalt: string,
-  refreshToken: string,
+  identity: string,
 ): string {
   return createHmac('sha256', machineSalt)
-    .update(`claude-quota-account-v1|${refreshToken}`)
+    .update(`claude-quota-account-v1|${identity}`)
     .digest('hex');
+}
+
+/** Renewals replace the refresh token but copy the account ids. Logins made before Claude Code 2.1.329 have no ids. */
+function quotaIdentity(oauth: ClaudeCredentials['claudeAiOauth']): string {
+  const ids = [oauth.accountUuid, oauth.organizationUuid];
+  return ids.every((id) => typeof id === 'string' && id.trim() !== '')
+    ? `ids|${ids.join('|')}`
+    : oauth.refreshToken;
 }
 
 function isDirectory(candidate: string): boolean {
@@ -173,9 +181,10 @@ export class ClaudeApiClient {
    * or sends a request. */
   async currentQuotaIdentitySignal(signal?: AbortSignal): Promise<string | null> {
     if (!this.quotaIdentitySalt) return null;
-    const refreshToken = (await this.loadCredentials(signal))?.claudeAiOauth?.refreshToken;
-    return typeof refreshToken === 'string' && refreshToken.length > 0
-      ? claudeQuotaIdentitySignal(this.quotaIdentitySalt, refreshToken)
+    const oauth = (await this.loadCredentials(signal))?.claudeAiOauth;
+    const identity = oauth ? quotaIdentity(oauth) : null;
+    return typeof identity === 'string' && identity.length > 0
+      ? claudeQuotaIdentitySignal(this.quotaIdentitySalt, identity)
       : null;
   }
 
@@ -361,7 +370,7 @@ export class ClaudeApiClient {
       this.lastQuotaIdentitySignal = this.quotaIdentitySalt
         ? claudeQuotaIdentitySignal(
             this.quotaIdentitySalt,
-            credentials.claudeAiOauth.refreshToken,
+            quotaIdentity(credentials.claudeAiOauth),
           )
         : null;
       this.log(`usage: ok — 5h=${data.five_hour?.utilization ?? 'n/a'}%, wk=${data.seven_day?.utilization ?? 'n/a'}%`);

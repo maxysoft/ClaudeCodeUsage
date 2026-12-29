@@ -71,16 +71,27 @@ function temporaryDirectory(prefix: string): string {
   return directory;
 }
 
-/** A synthetic explicit Claude profile whose credentials file holds one login. */
-function claudeProfile(refreshToken: string): string {
-  const directory = temporaryDirectory('ccu-quota-sharing-profile-');
+interface AccountIds {
+  accountUuid?: unknown;
+  organizationUuid?: unknown;
+}
+
+function writeLogin(directory: string, refreshToken: string, ids: AccountIds = {}, other: object = {}): void {
   fs.writeFileSync(path.join(directory, '.credentials.json'), JSON.stringify({
     claudeAiOauth: {
       accessToken: `fixture-access-${refreshToken}`,
       refreshToken,
       expiresAt: Date.now() + 30 * 24 * HOUR,
+      ...ids,
     },
+    ...other,
   }));
+}
+
+/** A synthetic explicit Claude profile whose credentials file holds one login. */
+function claudeProfile(refreshToken: string, ids: AccountIds = {}): string {
+  const directory = temporaryDirectory('ccu-quota-sharing-profile-');
+  writeLogin(directory, refreshToken, ids);
   return directory;
 }
 
@@ -366,6 +377,124 @@ test("a credentials change withdraws the previous account's quota, also after a 
 
   clock.advance(1_000);
   assert.equal(await window.refresh(), null, 'the failed request after logout never shows the old value again');
+});
+
+const ACCOUNT = { accountUuid: 'fixture-account-a', organizationUuid: 'fixture-org-a' };
+
+/** A window that shows 37% / 12% for the given login, then only gets 429. */
+async function windowShowingQuota(t: TestContext, ids: AccountIds) {
+  const clock = controlledClock(t);
+  const profile = claudeProfile('fixture-refresh-a', ids);
+  const storeFile = sharedStoreFile();
+  const window = editorWindow(storeFile, profile);
+  window.api.status = 200;
+  window.api.payload = usage(clock.now(), 37, 12);
+  assert.ok(await window.refresh());
+  window.api.status = 429;
+  const bar: unknown[] = [];
+  const refreshes: unknown[][] = [];
+  window.extension.statusBar = { updateQuota: (value: unknown) => bar.push(value) };
+  window.extension.refreshData = async (...args: unknown[]) => { refreshes.push(args); };
+  return { clock, profile, storeFile, window, bar, refreshes };
+}
+
+for (const [name, ids, token, other] of [
+  ['a renewed token of the same account', ACCOUNT, 'fixture-refresh-renewed', {}],
+  ['an MCP login in the same file', {}, 'fixture-refresh-a', { mcpOAuth: { fixture: {} } }],
+] as const) {
+  test(`${name} keeps the quota while requests are rate-limited`, async (t) => {
+    const { clock, profile, window, bar, refreshes } = await windowShowingQuota(t, ids);
+    const fingerprint = window.extension.activeClaudeQuotaFingerprint;
+    window.extension.cache.usageLimitsFailStreak = 4;
+    window.extension.cache.usageLimitsBackoffUntil = new Date(clock.now() + HOUR);
+    clock.advance(121_000);
+
+    writeLogin(profile, token, ids, other);
+    await window.extension.handleCredentialsChange();
+
+    assert.deepEqual(bar, [], 'the status bar never goes blank');
+    assert.deepEqual(refreshes, [[false, 'credentials']]);
+    assert.equal(window.extension.cache.usageLimitsFailStreak, 0);
+    assert.equal(barText(await window.refresh()), '5h 37% · wk 12%');
+    assert.equal(window.api.requests, 2, 'the new token is tried at once');
+    assert.equal(window.extension.activeClaudeQuotaFingerprint, fingerprint);
+  });
+}
+
+for (const [name, before, after] of [
+  ['another account', ACCOUNT, { ...ACCOUNT, accountUuid: 'fixture-account-b' }],
+  ['another organization', ACCOUNT, { ...ACCOUNT, organizationUuid: 'fixture-org-b' }],
+  ['a login without account ids', {}, {}],
+  ['a login with only one id', { accountUuid: 'fixture-account-a' }, { accountUuid: 'fixture-account-a' }],
+  ['a login with malformed ids', { accountUuid: {}, organizationUuid: {} }, { accountUuid: {}, organizationUuid: {} }],
+] as const) {
+  test(`${name} with a new token withdraws the quota`, async (t) => {
+    const { clock, profile, window, bar } = await windowShowingQuota(t, before);
+    writeLogin(profile, 'fixture-refresh-b', after);
+    await window.extension.handleCredentialsChange();
+    assert.deepEqual(bar, [null]);
+    assert.equal(window.extension.cache.usageLimits, null);
+    clock.advance(1_000);
+    assert.equal(await window.refresh(), null);
+  });
+}
+
+test("a quota adopted for another account is withdrawn when the first account returns", async (t) => {
+  const { clock, profile, storeFile, window, bar } = await windowShowingQuota(t, {});
+  clock.advance(121_000);
+  const other = editorWindow(storeFile, claudeProfile('fixture-refresh-b'));
+  other.api.status = 200;
+  other.api.payload = usage(clock.now(), 40, 16);
+  assert.ok(await other.refresh());
+  clock.advance(1_000);
+  writeLogin(profile, 'fixture-refresh-b');
+  assert.equal(barText(await window.refresh()), '5h 40% · wk 16%', 'the watcher missed this login');
+
+  writeLogin(profile, 'fixture-refresh-a');
+  await window.extension.handleCredentialsChange();
+  assert.deepEqual(bar, [null]);
+  assert.equal(window.extension.cache.usageLimits, null);
+});
+
+test('a login first seen by a poll keeps its quota without the previous history', async (t) => {
+  const { clock, profile, window } = await windowShowingQuota(t, ACCOUNT);
+  assert.equal(window.extension.claudeWeeklyQuotaHistory.length, 1);
+  clock.advance(121_000);
+  writeLogin(profile, 'fixture-refresh-b', { ...ACCOUNT, accountUuid: 'fixture-account-b' });
+  window.api.status = 200;
+  window.api.payload = usage(clock.now(), 40, 16);
+  window.extension.quotaObservationRepository.append = async () => { throw new Error('disk full'); };
+  assert.ok(await window.refresh());
+
+  await window.extension.handleCredentialsChange();
+  assert.equal(barText(window.extension.cache.usageLimits), '5h 40% · wk 16%');
+  assert.deepEqual(window.extension.claudeWeeklyQuotaHistory, []);
+});
+
+test('a quota that another window supplies during the account check stays', async (t) => {
+  const { clock, profile, window, bar } = await windowShowingQuota(t, {});
+  writeLogin(profile, 'fixture-refresh-b');
+  const adopted = usage(clock.now(), 40, 16);
+  const client = window.extension.apiClient;
+  const read = client.currentQuotaIdentitySignal.bind(client);
+  client.currentQuotaIdentitySignal = async () => {
+    const identity = await read();
+    Object.assign(window.extension.cache, { usageLimits: adopted, usageLimitsIdentity: identity });
+    return identity;
+  };
+  await window.extension.handleCredentialsChange();
+  assert.deepEqual(bar, []);
+  assert.equal(window.extension.cache.usageLimits, adopted);
+});
+
+test('a second login during the account check decides alone', async (t) => {
+  const { profile, window, bar, refreshes } = await windowShowingQuota(t, ACCOUNT);
+  writeLogin(profile, 'fixture-refresh-renewed', ACCOUNT);
+  const first = window.extension.handleCredentialsChange();
+  writeLogin(profile, 'fixture-refresh-b');
+  await Promise.all([first, window.extension.handleCredentialsChange()]);
+  assert.deepEqual(bar, [null]);
+  assert.deepEqual(refreshes, [[false, 'credentials']]);
 });
 
 test('a backing-off window parses the shared store again only after it changes', async (t) => {

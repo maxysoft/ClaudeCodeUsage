@@ -176,7 +176,8 @@ Resume 重放 decoded 前缀，计入工作量并允许取消。Codec 只接受�
   header 或 GitHub 凭据。插件从不写入 Claude 自有的凭证文件或 macOS 钥匙串项目。
 - VS Code SecretStorage 之外的 API key。
 - 完整账号标识、邮箱、显示名或订阅名称。账号连续性只用本机 HMAC
-  fingerprint 或隔离的未归属 epoch。
+  fingerprint 或隔离的未归属 epoch。Claude 的 fingerprint 由其凭证文件中的账号 ID
+  和组织 ID 计算；登录信息不含这些 ID 时改用 refresh token。插件从不存储或记录这些 ID。
 - 原始提示/响应正文、工具参数、命令、完整 CLI 输出、源日志绝对路径、
   仓库 remote 或持久化线程标题。
 

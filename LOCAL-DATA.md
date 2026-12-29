@@ -233,7 +233,9 @@ lineage markers after bounded body revalidation, not another store or scanner.
 - API keys outside VS Code SecretStorage.
 - Full account identifiers, email addresses, display names, or subscription
   names. Account continuity uses a machine-local HMAC fingerprint or an
-  isolated unattributed epoch.
+  isolated unattributed epoch. For Claude, the fingerprint covers the account
+  and organization ids in Claude's credential file, or the refresh token when
+  the login has no ids. The ids themselves are never stored or logged.
 - Raw prompt/response bodies, tool arguments, commands, complete CLI output,
   absolute source-log paths, repository remotes, or persistent thread titles.
 

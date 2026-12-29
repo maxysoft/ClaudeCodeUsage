@@ -631,6 +631,8 @@ export interface ClaudeCredentials {
     refreshToken: string;
     expiresAt: number;
     scopes?: string[];
+    accountUuid?: string;
+    organizationUuid?: string;
   };
 }
 

@@ -5141,6 +5141,7 @@ test('concurrent quota callers share one in-flight fetch until it settles', asyn
       fetches += 1;
       return new Promise((resolve) => { release = resolve; });
     },
+    getLastQuotaIdentitySignal: () => null,
   };
   extension.claudeProfileGeneration = 0;
   extension.cache = {
@@ -5176,6 +5177,7 @@ test('a manual quota refresh skips the backoff and does not join an automatic re
   const pending: Array<(value: unknown) => void> = [];
   extension.apiClient = {
     fetchUsageLimits: () => new Promise((resolve) => { pending.push(resolve); }),
+    getLastQuotaIdentitySignal: () => null,
   };
   extension.claudeProfileGeneration = 0;
   extension.cache = {
@@ -5221,7 +5223,10 @@ test('the quota is still fetched when the shared lease cannot be created', async
   fs.writeFileSync(path.join(root, 'storage'), '');
   extension.quotaObservationRepository = { storagePath: path.join(root, 'storage', 'quota.json') };
   extension.outputChannel = { appendLine: (line: string) => lines.push(line) };
-  extension.apiClient = { fetchUsageLimits: async () => { fetches += 1; return limits; } };
+  extension.apiClient = {
+    fetchUsageLimits: async () => { fetches += 1; return limits; },
+    getLastQuotaIdentitySignal: () => null,
+  };
   extension.claudeProfileGeneration = 0;
   extension.cache = {
     usageLimits: null,

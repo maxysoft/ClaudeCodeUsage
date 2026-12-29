@@ -82,6 +82,19 @@ test('quota identity follows refresh-token continuity without exposing the token
   assert.equal(first.includes('refresh-token-a'), false);
 });
 
+test('quota identity follows the account ids across a renewed token without exposing them', async () => {
+  const client = new ClaudeApiClient(null, undefined, 'machine-salt') as any;
+  const login = (refreshToken: string) => {
+    client.loadCredentials = async () => ({ claudeAiOauth: {
+      accessToken: 'access-token', refreshToken, accountUuid: 'account-id', organizationUuid: 'organization-id',
+    } });
+    return client.currentQuotaIdentitySignal();
+  };
+  const signal = await login('refresh-token-a');
+  assert.equal(await login('refresh-token-b'), signal);
+  assert.match(signal, /^[0-9a-f]{64}$/);
+});
+
 test('successful quota fetch records only the safe account continuity signal', async () => {
   const client = new ClaudeApiClient(null, undefined, 'machine-salt') as any;
   client.getValidCredentials = async () => ({

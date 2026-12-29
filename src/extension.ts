@@ -645,6 +645,8 @@ export class ClaudeCodeUsageExtension {
     lastUpdate: Date;
     dataDirectory: string | null;
     usageLimits: ClaudeApiUsageResponse | null;
+    // Account signal of the login that usageLimits belongs to.
+    usageLimitsIdentity: string | null;
     usageLimitsLastUpdate: Date;
     usageLimitsBackoffUntil: Date;
     usageLimitsFailStreak: number;
@@ -664,6 +666,7 @@ export class ClaudeCodeUsageExtension {
     lastUpdate: new Date(0),
     dataDirectory: null,
     usageLimits: null,
+    usageLimitsIdentity: null,
     usageLimitsLastUpdate: new Date(0),
     usageLimitsBackoffUntil: new Date(0),
     usageLimitsFailStreak: 0,
@@ -6062,7 +6065,8 @@ export class ClaudeCodeUsageExtension {
    * quota promptly. Without this, the quota stays on the previous account's
    * numbers for up to a full TTL (120 s) — long enough to read as "stuck on the
    * wrong account, only a window reload fixes it" (#45). On a change we drop the
-   * cached quota and refetch; the api client re-reads the new token. Watches the
+   * cached quota, unless the file still holds the same account, and refetch; the
+   * api client re-reads the new token. Watches the
    * parent dir (the file is rewritten/replaced, which single-file watches miss)
    * and filters by name. macOS Keychain-stored credentials have no file to
    * watch — those still self-correct on the next refresh tick.
@@ -6141,7 +6145,7 @@ export class ClaudeCodeUsageExtension {
             this.trackResourceStop(timerLease.stop('settled', () => undefined));
           }
           if (!this.disposed && activeGeneration === this.credentialsWatcherGeneration) {
-            this.handleCredentialsChange();
+            void this.handleCredentialsChange();
           }
         }, 800);
         this.credsDebounceTimerLease = this.resourceOwnership.register({
@@ -6191,19 +6195,34 @@ export class ClaudeCodeUsageExtension {
     }
     // A login or logout made while the watcher was stopped raises no event.
     if (previousSignature !== undefined && previousSignature !== this.lastCredentialsStatSignature) {
-      this.handleCredentialsChange();
+      void this.handleCredentialsChange();
     }
   }
 
-  private handleCredentialsChange(): void {
+  private async handleCredentialsChange(): Promise<void> {
     void this.cancelQuotaNetworks('profile-change');
-    // The cached quota and any failure backoff belong to the previous
-    // token/account. Clear both so a successful re-login retries immediately.
-    this.cache.usageLimits = null;
-    this.cache.usageLimitsLastUpdate = new Date(0);
+    this.claudeProfileGeneration += 1;
+    const generation = this.claudeProfileGeneration;
+    // The failure backoff belongs to the previous token, so a new one retries immediately.
     this.cache.usageLimitsFailStreak = 0;
     this.cache.usageLimitsBackoffUntil = new Date(0);
-    this.claudeProfileGeneration += 1;
+    // A renewed token or an MCP login rewrites the same file. The quota stays only when
+    // the file proves the same account; a missing file must not wait for the Keychain.
+    if (this.cache.usageLimits && this.cache.usageLimitsIdentity &&
+      fs.existsSync(this.apiClient.getCredentialsPath())) {
+      const identity = await this.apiClient.currentQuotaIdentitySignal();
+      if (this.disposed || generation !== this.claudeProfileGeneration) return;
+      if (identity !== null && identity === this.cache.usageLimitsIdentity) {
+        // A poll can show a new login before this event, without its history.
+        this.activeClaudeQuotaFingerprint = fingerprintForStableIdentity(
+          this.quotaFingerprintSalt, 'claude', identity);
+        this.refreshQuotaObservationViews();
+        void this.refreshData(false, 'credentials');
+        return;
+      }
+    }
+    this.cache.usageLimits = null;
+    this.cache.usageLimitsLastUpdate = new Date(0);
     this.activeClaudeQuotaFingerprint = undefined;
     this.claudeFiveHourSamples = [];
     this.statusBar.setClaudeQuotaMeta?.(null, null);
@@ -6723,6 +6742,7 @@ export class ClaudeCodeUsageExtension {
     ): Promise<ClaudeApiUsageResponse | null> => {
       const observedAt = Date.now();
       this.cache.usageLimits = usage;
+      this.cache.usageLimitsIdentity = apiClient.getLastQuotaIdentitySignal();
       this.cache.usageLimitsShared = false;
       this.cache.usageLimitsLastUpdate = new Date(observedAt);
       this.cache.usageLimitsFailStreak = 0;
@@ -6869,6 +6889,7 @@ export class ClaudeCodeUsageExtension {
       this.setQuotaObservationStore(store);
       this.activeClaudeQuotaFingerprint = fingerprint;
       this.cache.usageLimits = shared.usage;
+      this.cache.usageLimitsIdentity = signal;
       this.cache.usageLimitsShared = true;
       this.cache.usageLimitsLastUpdate = new Date(shared.observedAt);
       this.cache.usageLimitsFailStreak = 0;
