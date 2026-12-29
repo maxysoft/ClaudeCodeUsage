@@ -54,6 +54,18 @@ test('getCurrentContextInfo recognizes Fable 5.1 and GPT-6 Astra context windows
   assert.equal(astra!.estimated, false);
 });
 
+test('getCurrentContextInfo reports the documented 1.05M window for GPT-6.1 to 6.3', () => {
+  for (const model of ['gpt-6.1-terra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra', 'openai/gpt-6.3-astra']) {
+    const info = ClaudeDataLoader.getCurrentContextInfo([record(model)]);
+    assert.ok(info, `expected context info for ${model}, got null`);
+    assert.equal(info!.windowTokens, 1_050_000, model);
+    assert.equal(info!.estimated, false, model);
+  }
+  const unknown = ClaudeDataLoader.getCurrentContextInfo([record('gpt-6.3-sol')]);
+  assert.equal(unknown!.windowTokens, 200_000);
+  assert.equal(unknown!.estimated, true, 'an undocumented model stays an estimate');
+});
+
 test('getCurrentContextInfo reports a 1M window for Haiku 5.5', () => {
   for (const model of ['claude-haiku-5-5', 'anthropic.claude-haiku-5-5']) {
     const info = ClaudeDataLoader.getCurrentContextInfo([record(model)]);

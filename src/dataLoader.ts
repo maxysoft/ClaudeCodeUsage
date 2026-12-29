@@ -1360,7 +1360,8 @@ export class ClaudeDataLoader {
 
   /** Model context-window size in tokens, plus whether it's a guess. Current
    * Claude (Opus 4.6+, Opus 5+, Sonnet 4.6+, Sonnet 5+, Haiku 5+, Fable/Mythos 5) is 1M;
-   * verified GPT-6 Astra/Sol/Luna and GPT-6.1 Sol are 1.05M;
+   * verified GPT-6 Astra/Sol/Luna, GPT-6.1 Sol/Terra, GPT-6.2 Astra/Sol and
+   * GPT-6.3 Astra are 1.05M;
    * Haiku 4.5 and older Claude are 200K; a "[1m]" suffix
    * forces 1M (the marker pricing.ts strips). A user override (>0) wins
    * outright and is treated as exact. Unrecognised / proxied models fall back
@@ -1397,7 +1398,7 @@ export class ClaudeDataLoader {
     if (/haiku/.test(m) || /opus|sonnet/.test(m)) {
       return { tokens: 200_000, estimated: false };
     }
-    if (/^(?:openai\/)?gpt-(?:6-(?:astra|sol|luna)|6\.1-sol)$/.test(m)) {
+    if (/^(?:openai\/)?gpt-(?:6-(?:astra|sol|luna)|6\.1-(?:sol|terra)|6\.2-(?:astra|sol)|6\.3-astra)$/.test(m)) {
       return { tokens: 1_050_000, estimated: false };
     }
     if (/deepseek/.test(m)) {
