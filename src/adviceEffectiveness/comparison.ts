@@ -1,5 +1,8 @@
 /** Pure, paired before/after comparison for genuinely comparable tasks. */
 
+/** Under this rubric the stored scores are placeholders: the quality guardrail is skipped, not passed. */
+export const UNMEASURED_QUALITY_RUBRIC_ID = 'quality-not-measured-v1';
+
 export interface ComparableTaskContext {
   taskKind: string;
   complexityBand: 'low' | 'medium' | 'high';
@@ -136,6 +139,7 @@ export function compareAdviceEffectiveness(
   const pairIds = new Set<string>();
   const allowedFlags = new Set(policy.allowedQualityFlags);
   const cohort = pairs.length > 0 ? pairs[0].before : undefined;
+  const qualityMeasured = cohort?.context.qualityRubricId !== UNMEASURED_QUALITY_RUBRIC_ID;
 
   for (const pair of pairs) {
     if (pairIds.has(pair.pairId)) reasons.push(`duplicate pair id: ${pair.pairId}`);
@@ -168,6 +172,7 @@ export function compareAdviceEffectiveness(
       if (period === 'before' && outcome.primaryMetric.value === 0) {
         reasons.push(`pair ${pair.pairId} has a zero baseline`);
       }
+      if (!qualityMeasured) continue;
       if (!validScore(outcome.quality.score) || outcome.quality.passed === null) {
         reasons.push(`pair ${pair.pairId} ${period} quality evidence is unknown`);
       }
@@ -211,13 +216,13 @@ export function compareAdviceEffectiveness(
   };
 
   const guardrailReasons: string[] = [];
-  if (pairs.some((pair) => pair.after.quality.passed !== true)) {
+  if (qualityMeasured && pairs.some((pair) => pair.after.quality.passed !== true)) {
     guardrailReasons.push('at least one after task failed its quality rubric');
   }
-  if (meanAfterQuality < policy.minAfterQualityScore) {
+  if (qualityMeasured && meanAfterQuality < policy.minAfterQualityScore) {
     guardrailReasons.push('mean after quality is below the required score');
   }
-  if (stats.meanQualityChange < -policy.maxMeanQualityRegression) {
+  if (qualityMeasured && stats.meanQualityChange < -policy.maxMeanQualityRegression) {
     guardrailReasons.push('mean quality regressed beyond the allowed guardrail');
   }
   if (guardrailReasons.length > 0) {
@@ -227,7 +232,9 @@ export function compareAdviceEffectiveness(
   if (stats.meanRelativeImprovement >= policy.minRelativeImprovement) {
     return {
       status: 'improved',
-      reasons: ['primary metric met the threshold while the quality guardrail held'],
+      reasons: [qualityMeasured
+        ? 'primary metric met the threshold while the quality guardrail held'
+        : 'primary metric met the threshold; quality was not measured'],
       stats,
     };
   }

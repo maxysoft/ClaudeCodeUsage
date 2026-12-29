@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 import {
   AdviceComparisonStats,
+  UNMEASURED_QUALITY_RUBRIC_ID,
   compareAdviceEffectiveness,
 } from './comparison';
 import { isAdviceIdentifier } from './contract';
@@ -473,10 +474,12 @@ function pairIsReliable(pair: StoredComparablePair, allowedFlags: ReadonlySet<st
     pair.evidence.afterConfidence !== 'unknown' &&
     pair.evidence.beforeQualityFlags.every((flag) => allowedFlags.has(flag)) &&
     pair.evidence.afterQualityFlags.every((flag) => allowedFlags.has(flag)) &&
-    pair.quality.beforePassed === 'passed' &&
-    pair.quality.afterPassed !== 'unknown' &&
-    pair.quality.beforeEvidenceCount > 0 &&
-    pair.quality.afterEvidenceCount > 0 &&
+    (pair.context.qualityRubricId === UNMEASURED_QUALITY_RUBRIC_ID || (
+      pair.quality.beforePassed === 'passed' &&
+      pair.quality.afterPassed !== 'unknown' &&
+      pair.quality.beforeEvidenceCount > 0 &&
+      pair.quality.afterEvidenceCount > 0
+    )) &&
     pair.context.effort !== 'unknown' &&
     pair.metric.beforeValue > 0
   );

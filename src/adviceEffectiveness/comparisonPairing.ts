@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import type { ComparableTaskPair } from './comparison';
+import { ComparableTaskPair, UNMEASURED_QUALITY_RUBRIC_ID } from './comparison';
 import { isAdviceIdentifier } from './contract';
 
 export type StoredAdviceScope = 'overall' | 'project' | 'task-cohort';
@@ -426,16 +426,17 @@ function reliabilityIssues(
   const add = (issue: ComparablePairEvidenceIssue): void => {
     if (!issues.includes(issue)) issues.push(issue);
   };
+  const qualityMeasured = before.context.qualityRubricId !== UNMEASURED_QUALITY_RUBRIC_ID;
   for (const observation of [before, after]) {
     if (observation.evidence.coverage !== 'complete') add('incomplete-coverage');
     if (observation.evidence.confidence === 'low' || observation.evidence.confidence === 'unknown') {
       add('insufficient-confidence');
     }
     if (observation.evidence.qualityFlags.length > 0) add('unresolved-quality-flags');
-    if (observation.quality.passed === 'unknown') add('unknown-quality-result');
-    if (observation.quality.evidenceCount < 1) add('missing-quality-evidence');
+    if (qualityMeasured && observation.quality.passed === 'unknown') add('unknown-quality-result');
+    if (qualityMeasured && observation.quality.evidenceCount < 1) add('missing-quality-evidence');
   }
-  if (before.quality.passed === 'failed') add('failed-quality-baseline');
+  if (qualityMeasured && before.quality.passed === 'failed') add('failed-quality-baseline');
   if (before.context.effort === 'unknown') add('unknown-effort');
   if (before.metric.value === 0) add('zero-metric-baseline');
   if (

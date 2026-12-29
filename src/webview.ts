@@ -184,6 +184,7 @@ import {
   CodexComparableTaskProjection,
   buildAppliedComparablePairs,
   isComparableCodexRecommendationId,
+  withoutRetiredCodexComparisons,
 } from './adviceEffectiveness/comparisonProduction';
 import { buildAdviceComparisonResultEnvelope } from './adviceEffectiveness/comparisonResult';
 import {
@@ -858,7 +859,7 @@ export class UsageWebviewProvider {
       return;
     }
     void loadAndMigrateAdviceLocalState(storage).then((loaded) => {
-      this.adviceLocalState = loaded.value;
+      this.adviceLocalState = withoutRetiredCodexComparisons(loaded.value);
       this.adviceLocalStateStatus = loaded.ok ? 'ready' : 'degraded';
       this.scheduleAdviceComparisonProduction();
       if (this.panel) {
@@ -7143,7 +7144,7 @@ export class UsageWebviewProvider {
             minAfterQualityScore: criterion.qualityGuardrail.minimumScore,
             maxMeanQualityRegression: criterion.qualityGuardrail.maximumRegression,
             allowedQualityFlags: [],
-            qualityRubricId: criterion.qualityGuardrail.rubricId,
+            qualityRubricId: first.context.qualityRubricId,
           },
           pairs,
           recordedAtEpochMs: Math.max(...pairs.map((pair) => pair.recordedAtEpochMs)),

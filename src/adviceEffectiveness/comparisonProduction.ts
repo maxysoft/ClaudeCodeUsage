@@ -1,3 +1,4 @@
+import { UNMEASURED_QUALITY_RUBRIC_ID } from './comparison';
 import { isAdviceIdentifier } from './contract';
 import {
   ComparableObservation,
@@ -6,9 +7,25 @@ import {
   StoredModelFamily,
   buildComparableTaskPair,
 } from './comparisonPairing';
+import type { AdviceComparisonResultEnvelope } from './comparisonResult';
 
-export const CODEX_COMPARISON_MEASUREMENT_PROFILE_VERSION = 'codex-task-structural-v1';
+export const CODEX_COMPARISON_MEASUREMENT_PROFILE_VERSION = 'codex-task-structural-v2';
 export const CODEX_LOCAL_RECOMMENDATION_VERSION = 'codex-local-rule-v1';
+
+/** Drop Codex comparisons of an older measurement profile: their quality score was invented. */
+export function withoutRetiredCodexComparisons<
+  T extends { comparablePairs: StoredComparablePair[]; comparisonResults: AdviceComparisonResultEnvelope[] },
+>(state: T): T {
+  const current = (provider: string, profile: string): boolean =>
+    provider !== 'codex' || profile === CODEX_COMPARISON_MEASUREMENT_PROFILE_VERSION;
+  return {
+    ...state,
+    comparablePairs: state.comparablePairs.filter(({ context }) =>
+      current(context.provider, context.measurementProfileVersion)),
+    comparisonResults: state.comparisonResults.filter((result) =>
+      current(result.provider, result.measurementProfileVersion)),
+  };
+}
 
 export type ComparableCodexRecommendationId =
   | 'recommendation-codex-multi-agent-share'
@@ -305,14 +322,10 @@ function observation(
       effort: task.efforts[0],
       measurementProfileVersion: CODEX_COMPARISON_MEASUREMENT_PROFILE_VERSION,
       metricDefinitionVersion: `${primaryMetric.name}-v1`,
-      qualityRubricId: 'task-quality-rubric-v1',
+      qualityRubricId: UNMEASURED_QUALITY_RUBRIC_ID,
     },
     metric: primaryMetric,
-    quality: {
-      score: 1,
-      passed: 'passed',
-      evidenceCount: task.structural.taskCompleteCount,
-    },
+    quality: { score: 0, passed: 'unknown', evidenceCount: 0 },
     evidence: { coverage: 'complete', confidence: 'high', qualityFlags: [] },
     observedAtEpochMs: task.observedAtEpochMs,
   };

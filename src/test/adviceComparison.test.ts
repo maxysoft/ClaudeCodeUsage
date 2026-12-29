@@ -4,6 +4,7 @@ import * as assert from 'node:assert/strict';
 import {
   AdviceComparisonPolicy,
   ComparableTaskPair,
+  UNMEASURED_QUALITY_RUBRIC_ID,
   compareAdviceEffectiveness,
 } from '../adviceEffectiveness/comparison';
 
@@ -87,6 +88,21 @@ test('returns insufficient evidence for small, incomparable, partial, or unknown
 test('does not claim effectiveness when the primary metric improves but quality regresses', () => {
   const result = compareAdviceEffectiveness(pairs(70, 0.75), policy);
   assert.equal(result.status, 'quality-guardrail-failed');
+});
+
+test('skips the quality guardrail only for the unmeasured rubric and never says that it held', () => {
+  const unmeasured = (rubricId: string) => pairs(80).map((pair) => {
+    for (const outcome of [pair.before, pair.after]) {
+      outcome.context.qualityRubricId = rubricId;
+      outcome.quality = { score: 0, passed: null, evidenceCount: 0 };
+    }
+    return pair;
+  });
+  const result = compareAdviceEffectiveness(unmeasured(UNMEASURED_QUALITY_RUBRIC_ID), policy);
+  assert.equal(result.status, 'improved');
+  assert.match(result.reasons.join(), /quality was not measured/);
+  assert.doesNotMatch(result.reasons.join(), /guardrail held/);
+  assert.equal(compareAdviceEffectiveness(unmeasured('acceptance-v1'), policy).status, 'insufficient-evidence');
 });
 
 test('reports no demonstrated improvement without turning it into a causal harm claim', () => {

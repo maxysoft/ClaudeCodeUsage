@@ -5,9 +5,11 @@ import Module = require('node:module');
 import {
   CodexComparableTaskProjection,
   buildAppliedComparablePairs,
+  withoutRetiredCodexComparisons,
 } from '../adviceEffectiveness/comparisonProduction';
+import { UNMEASURED_QUALITY_RUBRIC_ID } from '../adviceEffectiveness/comparison';
 import { adaptCodexLocalAdvice } from '../adviceEffectiveness/adapters';
-import { createClosedAdviceLocalState } from '../adviceEffectiveness/versionedPersistence';
+import { ADVICE_LOCAL_STATE_KEY, createClosedAdviceLocalState } from '../adviceEffectiveness/versionedPersistence';
 
 function projection(observedAtEpochMs: number, fresh: number): CodexComparableTaskProjection {
   return {
@@ -47,9 +49,13 @@ test('pairs five real completed Codex task projections around the applied timest
   assert.equal(result.pairs.length, 5);
   assert.equal(result.pairs[0].context.scope, 'task-cohort');
   assert.equal(result.pairs[0].context.taskKind, 'small-change');
-  assert.equal(result.pairs[0].context.measurementProfileVersion, 'codex-task-structural-v1');
-  assert.equal(result.pairs[0].quality.beforePassed, 'passed');
-  assert.equal(result.pairs[0].quality.afterPassed, 'passed');
+  assert.equal(result.pairs[0].context.measurementProfileVersion, 'codex-task-structural-v2');
+  assert.equal(result.pairs[0].context.qualityRubricId, UNMEASURED_QUALITY_RUBRIC_ID);
+  assert.deepEqual(result.pairs[0].quality, {
+    beforeScore: 0, afterScore: 0,
+    beforePassed: 'unknown', afterPassed: 'unknown',
+    beforeEvidenceCount: 0, afterEvidenceCount: 0,
+  }, 'the logs hold no quality signal, so none may be invented');
   assert.doesNotMatch(JSON.stringify(result), /prompt|session|path|body/i);
 });
 
@@ -224,6 +230,38 @@ test('an improved comparison is labelled quality not measured and never claims a
     assert.match(html, /Quality not measured/);
     assert.doesNotMatch(html, /guardrail held/i);
   });
+});
+
+test('Codex comparisons of an older measurement profile are dropped when the stored state loads', async () => {
+  const materialized = withWebview((provider) => {
+    seedImprovedCodexComparison(provider);
+    return provider.materializeAdviceComparisonState(2_000);
+  });
+  const retired = 'codex-task-structural-v1';
+  const claude = { ...materialized.comparablePairs[0], pairId: 'pair-claude',
+    context: { ...materialized.comparablePairs[0].context, provider: 'claude', measurementProfileVersion: 'claude-aggregate-v1' } };
+  const oldPairs = materialized.comparablePairs.map((pair: any, index: number) => ({
+    ...pair, pairId: `pair-old-${index}`, context: { ...pair.context, measurementProfileVersion: retired },
+  }));
+  const cleaned = withoutRetiredCodexComparisons({
+    ...materialized,
+    comparablePairs: [...oldPairs, claude, ...materialized.comparablePairs],
+    comparisonResults: [{ ...materialized.comparisonResults[0], measurementProfileVersion: retired }, ...materialized.comparisonResults],
+  });
+  assert.deepEqual(cleaned, { ...materialized, comparablePairs: [claude, ...materialized.comparablePairs] });
+
+  const stored = { ...materialized, comparablePairs: [...oldPairs, claude], comparisonResults: [] };
+  const loaded = withWebview(() => {
+    const { UsageWebviewProvider } = require('../webview') as typeof import('../webview');
+    return new UsageWebviewProvider({ globalState: {
+      get: (key: string) => key === ADVICE_LOCAL_STATE_KEY ? stored : undefined, update: async () => undefined,
+    } } as any) as any;
+  });
+  for (let turn = 0; turn < 20 && loaded.adviceLocalStateStatus !== 'ready'; turn += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+  assert.equal(loaded.adviceLocalStateStatus, 'ready');
+  assert.deepEqual(loaded.adviceLocalState.comparablePairs, [claude]);
 });
 
 test('advice rendering gives every recommendation its own feedback and comparison boundary', () => {
