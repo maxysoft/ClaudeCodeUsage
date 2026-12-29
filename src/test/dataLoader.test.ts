@@ -54,8 +54,18 @@ test('getCurrentContextInfo recognizes Fable 5.1 and GPT-6 Astra context windows
   assert.equal(astra!.estimated, false);
 });
 
-test('getCurrentContextInfo keeps the 200K window for pre-4.6 Opus and Sonnet', () => {
-  for (const model of ['claude-opus-4-20250514', 'claude-sonnet-4-5-20250929', 'claude-3-5-sonnet-20241022']) {
+test('getCurrentContextInfo reports a 1M window for Haiku 5.5', () => {
+  for (const model of ['claude-haiku-5-5', 'anthropic.claude-haiku-5-5']) {
+    const info = ClaudeDataLoader.getCurrentContextInfo([record(model)]);
+    assert.ok(info, `expected context info for ${model}, got null`);
+    assert.equal(info!.windowTokens, 1_000_000, model);
+    assert.equal(info!.estimated, false, model);
+  }
+});
+
+test('getCurrentContextInfo keeps the 200K window for pre-4.6 Opus and Sonnet and pre-5 Haiku', () => {
+  for (const model of ['claude-opus-4-20250514', 'claude-sonnet-4-5-20250929', 'claude-3-5-sonnet-20241022',
+    'claude-haiku-4-5', 'claude-haiku-4-5-20251001', 'claude-3-5-haiku-20241022']) {
     const info = ClaudeDataLoader.getCurrentContextInfo([record(model)]);
     assert.ok(info, `expected context info for ${model}, got null`);
     assert.equal(info!.windowTokens, 200_000, model);

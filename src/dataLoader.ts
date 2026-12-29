@@ -1359,9 +1359,9 @@ export class ClaudeDataLoader {
   }
 
   /** Model context-window size in tokens, plus whether it's a guess. Current
-   * Claude (Opus 4.6+, Opus 5+, Sonnet 4.6+, Sonnet 5+, Fable/Mythos 5) is 1M;
+   * Claude (Opus 4.6+, Opus 5+, Sonnet 4.6+, Sonnet 5+, Haiku 5+, Fable/Mythos 5) is 1M;
    * verified GPT-6 Astra/Sol/Luna and GPT-6.1 Sol are 1.05M;
-   * Haiku and older Claude are 200K; a "[1m]" suffix
+   * Haiku 4.5 and older Claude are 200K; a "[1m]" suffix
    * forces 1M (the marker pricing.ts strips). A user override (>0) wins
    * outright and is treated as exact. Unrecognised / proxied models fall back
    * to 200K and are flagged
@@ -1389,9 +1389,9 @@ export class ClaudeDataLoader {
     if (/opus-4-(?:[6-9]|\d\d)\b/.test(m) || /sonnet-4-(?:[6-9]|\d\d)\b/.test(m)) {
       return { tokens: 1_000_000, estimated: false };
     }
-    // Opus 5.x+ / Sonnet 5.x+ (e.g. "claude-opus-5") have no "-4-" segment to
+    // Opus 5.x+ / Sonnet 5.x+ / Haiku 5.x+ (e.g. "claude-opus-5") have no "-4-" segment to
     // match above, so check the major version directly.
-    if (/(?:opus|sonnet)-(?:[5-9]|\d\d)(?:-|\b)/.test(m)) {
+    if (/(?:opus|sonnet|haiku)-(?:[5-9]|\d\d)(?:-|\b)/.test(m)) {
       return { tokens: 1_000_000, estimated: false };
     }
     if (/haiku/.test(m) || /opus|sonnet/.test(m)) {
