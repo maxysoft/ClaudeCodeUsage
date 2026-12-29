@@ -4,6 +4,14 @@ All notable changes to this fork compared to upstream
 [`jack21/ClaudeCodeUsage`](https://github.com/jack21/ClaudeCodeUsage) (last
 upstream merge: 2.6.3 / `0340693`). Format follows [Keep a Changelog](https://keepachangelog.com).
 
+## [2.19.2] — 2026-12-29
+
+### Fixed
+
+- **Quota after a token renewal** — the 5-hour and weekly quota stays visible when Claude Code renews its login token or when an MCP server login changes the same file. Before, the quota went blank, and stayed blank while Anthropic rate-limited requests. A login to another account in Claude's credentials file still removes the old quota at once. After a token renewal this needs the account ids that Claude Code 2.1.329 and later saves at sign-in. If the quota still goes blank, sign in again once with `/login`.
+- **Weekly quota history** — with these account ids, the history continues after a token renewal. Before, each renewal started a new history. This update starts a new history one last time.
+- **Context window of GPT-6.1 Terra, GPT-6.2 Astra, GPT-6.2 Sol and GPT-6.3 Astra** — it is 1.05M tokens, as OpenAI documents. The extension used an estimate of 200K.
+
 ## [2.19.1] — 2026-12-29
 
 ### Fixed
