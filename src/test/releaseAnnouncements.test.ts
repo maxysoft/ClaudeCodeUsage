@@ -42,6 +42,13 @@ test('upgrade resolves only the exact current version', () => {
   assert.equal(announcementForUpgrade('2.2.9', '2.1.0', true, catalog), null);
 });
 
+test('a patch without its own notes shows unseen notes of the same minor release only', () => {
+  assert.equal(announcementForUpgrade('2.6.3', '2.5.2', true, catalog), catalog['2.6.2']);
+  assert.equal(announcementForUpgrade('2.6.1', '2.5.2', true, catalog), catalog['2.6.1']);
+  assert.equal(announcementForUpgrade('2.7.0', '2.5.2', true, catalog), null);
+  assert.equal(announcementForUpgrade('2.6.3', '2.6.2', true, catalog), null);
+});
+
 test('fresh install, already-seen, and disabled announcements do not show', () => {
   assert.equal(announcementForUpgrade('2.3.0', undefined, true, catalog), null);
   assert.equal(announcementForUpgrade('2.3.0', '2.3.0', true, catalog), null);
