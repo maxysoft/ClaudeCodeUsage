@@ -36,7 +36,7 @@ export interface TokenUsage {
     ephemeral_5m_input_tokens?: number;
   };
   // Fast mode marker as Claude Code logs it ("standard" | "fast"). Fast mode
-  // bills Opus 4.7/4.8 at premium rates (see FAST_MODE_PRICING).
+  // bills some models at premium rates (see FAST_MODE_PRICING).
   speed?: string;
   // Inference geography ("global" | "us" | "not_available" | ""). US-only
   // inference bills a 1.1x multiplier on every token category (4.6+ models).
@@ -74,6 +74,18 @@ function cacheCreationCost(tokens: TokenUsage, pricing: ModelPricing): number {
   return fiveM * fiveMRate + oneH * oneHRate;
 }
 
+/** Haiku 5.5 bills the whole request at a higher rate once its prompt, cached
+ * tokens included, passes 100K. Only valid for the usage of a single request. */
+function longPromptMultiplier(tokens: TokenUsage, pricing: ModelPricing): number {
+  const split = tokens.cache_creation;
+  const written = Math.max(
+    tokens.cache_creation_input_tokens || 0,
+    (split?.ephemeral_1h_input_tokens || 0) + (split?.ephemeral_5m_input_tokens || 0),
+  );
+  const prompt = tokens.input_tokens + (tokens.cache_read_input_tokens || 0) + written;
+  return prompt > 100_000 ? pricing.over_100k_prompt_multiplier ?? 1 : 1;
+}
+
 const MILL = 1_000_000;
 
 // =====================================================================
@@ -91,6 +103,15 @@ const MILL = 1_000_000;
 // portion is billed at its own rate; otherwise the whole cache-write total
 // falls back to the 5-minute rate (what Claude Code writes by default).
 // =====================================================================
+
+// Fable 5.2 / Mythos 5.2, verified 2026-12-29. Cache reads are 0.025x input.
+const FABLE_5_2: ModelPricing = {
+  input_cost_per_token: 8 / MILL,
+  output_cost_per_token: 40 / MILL,
+  cache_creation_input_token_cost: 10 / MILL,
+  cache_creation_1h_input_token_cost: 16 / MILL,
+  cache_read_input_token_cost: 0.2 / MILL,
+};
 
 // Fable 5.1 / Mythos 5.1 — frontier tier ($10 / $50), verified 2026-09-06.
 // Cache reads are the model-specific exception: 0.025x input ($0.25/MTok).
@@ -122,7 +143,7 @@ const OPUS_CURRENT: ModelPricing = {
   cache_read_input_token_cost: 0.5 / MILL,
 };
 
-// Opus 5.5 — verified 2026-09-30 against the official pricing table.
+// Opus 5.5 and 5.6 — verified 2026-12-29 against the official pricing table.
 // https://platform.claude.com/docs/en/about-claude/pricing
 // Cache reads are 0.05x input, not the older Opus tier's 0.1x.
 const OPUS_55: ModelPricing = {
@@ -151,14 +172,10 @@ const SONNET: ModelPricing = {
   cache_read_input_token_cost: 0.3 / MILL,
 };
 
-// Sonnet 5 — introductory pricing ($2 / $10) through 2026-08-31; standard
-// Sonnet-tier pricing ($3 / $15) applies from 2026-09-01. Verified 2026-07-20
-// against the official pricing page:
+// Sonnet 5 — the introductory $2 / $10 rate became the standard price; the rise
+// to $3 / $15 announced for 2026-09-01 was cancelled. Verified 2026-12-29.
 // https://platform.claude.com/docs/en/about-claude/pricing
-// Billing at the $3 / $15 tier during the introductory window overcounted
-// Sonnet 5 usage by 50%. getModelPricing() switches on the usage timestamp so
-// records on each side of the boundary are billed at their own rate.
-const SONNET_5_INTRO: ModelPricing = {
+const SONNET_5: ModelPricing = {
   input_cost_per_token: 2 / MILL,
   output_cost_per_token: 10 / MILL,
   cache_creation_input_token_cost: 2.5 / MILL,
@@ -166,38 +183,39 @@ const SONNET_5_INTRO: ModelPricing = {
   cache_read_input_token_cost: 0.2 / MILL,
 };
 
-// Sonnet 5.5 — verified 2026-09-30, including the separate 1h TTL rate.
+// Sonnet 5.5 and 5.6 — verified 2026-12-29. Cache reads are 0.05x input.
 // https://platform.claude.com/docs/en/about-claude/pricing
 const SONNET_55: ModelPricing = {
-  input_cost_per_token: 2 / MILL,
-  output_cost_per_token: 10 / MILL,
-  cache_creation_input_token_cost: 2.5 / MILL,
-  cache_creation_1h_input_token_cost: 4 / MILL,
-  cache_read_input_token_cost: 0.2 / MILL,
+  ...SONNET_5,
+  cache_read_input_token_cost: 0.1 / MILL,
 };
 
-// First instant of standard Sonnet 5 pricing ("starting September 1, 2026").
-const SONNET_5_STANDARD_START_MS = Date.parse('2026-09-01T00:00:00Z');
+// Anthropic and Bedrock halved the Sonnet 5.5 cache-read price on this day.
+const SONNET_55_CACHE_CUT_MS = Date.parse('2026-10-07T00:00:00Z');
+const SONNET_55_LAUNCH: ModelPricing = {
+  ...SONNET_55,
+  cache_read_input_token_cost: 0.2 / MILL,
+};
 
 // Fast mode premium rates (research preview), per the official pricing page.
 // Applied when a usage record carries speed: "fast". Cache multipliers stack
-// on the fast input price (1.25x 5m / 2x 1h / 0.1x read).
+// on the fast input price, so every rate scales together.
 // https://platform.claude.com/docs/en/about-claude/pricing#fast-mode-pricing
+function scaled(pricing: ModelPricing, factor: number): ModelPricing {
+  return Object.fromEntries(
+    Object.entries(pricing).map(([field, rate]) => [field, rate * factor]),
+  ) as ModelPricing;
+}
+
+// Matched by prefix in this order: `claude-opus-5` must stay below 5.6 and 5.5.
 const FAST_MODE_PRICING: Record<string, ModelPricing> = {
-  'claude-opus-4-8': {
-    input_cost_per_token: 10 / MILL,
-    output_cost_per_token: 50 / MILL,
-    cache_creation_input_token_cost: 12.5 / MILL,
-    cache_creation_1h_input_token_cost: 20 / MILL,
-    cache_read_input_token_cost: 1 / MILL,
-  },
-  'claude-opus-4-7': {
-    input_cost_per_token: 30 / MILL,
-    output_cost_per_token: 150 / MILL,
-    cache_creation_input_token_cost: 37.5 / MILL,
-    cache_creation_1h_input_token_cost: 60 / MILL,
-    cache_read_input_token_cost: 3 / MILL,
-  },
+  'claude-fable-5-2': scaled(FABLE_5_2, 2),
+  'claude-mythos-5-2': scaled(FABLE_5_2, 2),
+  'claude-opus-5-6': scaled(OPUS_55, 2),
+  'claude-opus-5-5': scaled(OPUS_55, 2),
+  'claude-opus-5': scaled(OPUS_CURRENT, 2),
+  'claude-opus-4-8': scaled(OPUS_CURRENT, 2),
+  'claude-opus-4-7': scaled(OPUS_CURRENT, 6),
 };
 
 /** Fast-mode pricing for a model, when the record says speed:"fast" and the
@@ -214,6 +232,16 @@ function fastModePricing(modelName: string | undefined): ModelPricing | null {
   }
   return null;
 }
+
+// Haiku 5.5, verified 2026-12-29: rates for prompts up to 100K tokens.
+const HAIKU_55: ModelPricing = {
+  input_cost_per_token: 0.1 / MILL,
+  output_cost_per_token: 0.5 / MILL,
+  cache_creation_input_token_cost: 0.125 / MILL,
+  cache_creation_1h_input_token_cost: 0.2 / MILL,
+  cache_read_input_token_cost: 0.01 / MILL,
+  over_100k_prompt_multiplier: 5,
+};
 
 // Haiku 4.5 ($1 / $5)
 const HAIKU_45: ModelPricing = {
@@ -238,6 +266,14 @@ const HAIKU_35: ModelPricing = {
 // The Bedrock table also publishes batch prices. Claude Code's normal
 // pay-as-you-go inference is not batch inference, so only the standard input /
 // output rates and the cache rates are used here.
+const BEDROCK_FABLE_5_2: ModelPricing = {
+  input_cost_per_token: 8.8 / MILL,
+  output_cost_per_token: 44 / MILL,
+  cache_creation_input_token_cost: 11 / MILL,
+  cache_creation_1h_input_token_cost: 17.6 / MILL,
+  cache_read_input_token_cost: 0.22 / MILL,
+};
+
 const BEDROCK_OPUS_5: ModelPricing = {
   input_cost_per_token: 5.5 / MILL,
   output_cost_per_token: 27.5 / MILL,
@@ -246,7 +282,7 @@ const BEDROCK_OPUS_5: ModelPricing = {
   cache_read_input_token_cost: 0.55 / MILL,
 };
 
-// Standard Opus 5.5 rates with Bedrock's documented 10% regional premium.
+// Standard Opus 5.5 / 5.6 rates with Bedrock's documented 10% regional premium.
 // https://platform.claude.com/docs/en/about-claude/pricing#cloud-platform-pricing
 const BEDROCK_OPUS_55: ModelPricing = {
   input_cost_per_token: 4.4 / MILL,
@@ -275,13 +311,26 @@ const BEDROCK_SONNET_5: ModelPricing = {
   cache_read_input_token_cost: 0.33 / MILL,
 };
 
-// Sonnet 5.5 standard prices with the documented 10% regional premium.
+// Sonnet 5.5 / 5.6 standard prices with the documented 10% regional premium.
 const BEDROCK_SONNET_55: ModelPricing = {
   input_cost_per_token: 2.2 / MILL,
   output_cost_per_token: 11 / MILL,
   cache_creation_input_token_cost: 2.75 / MILL,
   cache_creation_1h_input_token_cost: 4.4 / MILL,
+  cache_read_input_token_cost: 0.11 / MILL,
+};
+const BEDROCK_SONNET_55_LAUNCH: ModelPricing = {
+  ...BEDROCK_SONNET_55,
   cache_read_input_token_cost: 0.22 / MILL,
+};
+
+const BEDROCK_HAIKU_55: ModelPricing = {
+  input_cost_per_token: 0.11 / MILL,
+  output_cost_per_token: 0.55 / MILL,
+  cache_creation_input_token_cost: 0.1375 / MILL,
+  cache_creation_1h_input_token_cost: 0.22 / MILL,
+  cache_read_input_token_cost: 0.011 / MILL,
+  over_100k_prompt_multiplier: 5,
 };
 
 const BEDROCK_HAIKU_45: ModelPricing = {
@@ -300,7 +349,7 @@ const BEDROCK_HAIKU_45: ModelPricing = {
  * inference-profile prefix such as `us.anthropic.`. In the explicit Bedrock
  * mode both forms must use the same in-region table.
  */
-function getBedrockPricing(modelName: string): ModelPricing | null {
+function getBedrockPricing(modelName: string, atMs?: number): ModelPricing | null {
   const name = modelName
     .toLowerCase()
     .replace(/\[[^\]]*\]\s*$/, '')
@@ -309,10 +358,13 @@ function getBedrockPricing(modelName: string): ModelPricing | null {
     // Claude Code's native IDs use "-". Treat those labels as the same
     // Bedrock model family so pricing is not silently reduced to Anthropic's
     // generic Sonnet fallback.
-    .replace(/[._]/g, '-')
+    .replace(/[._@]/g, '-')
     .replace(/\s+/g, '-');
 
-  if (/(?:^|-)opus-5-5(?:-|$)/.test(name)) {
+  if (/(?:^|-)(?:fable|mythos)-5-2(?:-|$)/.test(name)) {
+    return BEDROCK_FABLE_5_2;
+  }
+  if (/(?:^|-)opus-5-[56](?:-|$)/.test(name)) {
     return BEDROCK_OPUS_55;
   }
   if (name.includes('claude-opus-5') || name.includes('opus-5')) {
@@ -330,8 +382,14 @@ function getBedrockPricing(modelName: string): ModelPricing | null {
   ) {
     return BEDROCK_OPUS_5;
   }
-  if (/(?:^|-)sonnet-5-5(?:-|$)/.test(name)) {
+  if (/(?:^|-)sonnet-5-5(?:-|$)/.test(name) && (atMs ?? Date.now()) < SONNET_55_CACHE_CUT_MS) {
+    return BEDROCK_SONNET_55_LAUNCH;
+  }
+  if (/(?:^|-)sonnet-5-[56](?:-|$)/.test(name)) {
     return BEDROCK_SONNET_55;
+  }
+  if (/(?:^|-)haiku-5-5(?:-|$)/.test(name)) {
+    return BEDROCK_HAIKU_55;
   }
   if (name.includes('claude-sonnet-5') || name.includes('sonnet-5')) {
     return BEDROCK_SONNET_5;
@@ -371,6 +429,11 @@ function priced(
   };
 }
 
+// GPT-6.1 to 6.3 Standard, short-context rates, verified 2026-12-29.
+// https://developers.openai.com/api/docs/pricing
+const GPT_62_ASTRA = priced(8, 40, 0.4, 10);
+const GPT_61_TERRA = priced(1, 5, 0.05, 1.25);
+
 // GPT-6 Astra Standard, short-context rates. Inputs above 272K receive a
 // request-wide long-context uplift, but the Codex aggregate index cannot prove
 // that per-request threshold, so the existing API-equivalent view deliberately
@@ -397,6 +460,14 @@ const GPT_6_LUNA = priced(0.1, 0.5, 0.01, 0.125);
 // =====================================================================
 const NON_CLAUDE_PRICING: Record<string, ModelPricing> = {
   // --- OpenAI --- https://developers.openai.com/api/docs/pricing
+  'gpt-6.3-astra': GPT_62_ASTRA,
+  'openai/gpt-6.3-astra': GPT_62_ASTRA,
+  'gpt-6.2-astra': GPT_62_ASTRA,
+  'openai/gpt-6.2-astra': GPT_62_ASTRA,
+  'gpt-6.2-sol': GPT_61_SOL,
+  'openai/gpt-6.2-sol': GPT_61_SOL,
+  'gpt-6.1-terra': GPT_61_TERRA,
+  'openai/gpt-6.1-terra': GPT_61_TERRA,
   'gpt-6-astra': GPT_6_ASTRA,
   // Common proxy-qualified spelling; the official API model id remains the
   // unprefixed `gpt-6-astra` above.
@@ -415,6 +486,11 @@ const NON_CLAUDE_PRICING: Record<string, ModelPricing> = {
   'gpt-5.6-luna': priced(0.2, 1.2, 0.02),
   'gpt-5.5': priced(5, 30, 0.5),
   'gpt-5.4': priced(2.5, 15, 0.25),
+  'gpt-5.4-mini': priced(0.75, 4.5, 0.075),
+  'gpt-5.4-nano': priced(0.2, 1.25, 0.02),
+  'gpt-5.3-codex': priced(1.75, 14, 0.175),
+  'gpt-5.2': priced(1.75, 14, 0.175),
+  'gpt-5.1': priced(1.25, 10, 0.125),
   'gpt-5': priced(1.25, 10, 0.125),
   'gpt-5-mini': priced(0.25, 2, 0.025),
   'gpt-5-nano': priced(0.05, 0.4, 0.005),
@@ -487,6 +563,9 @@ const NON_CLAUDE_PRICING: Record<string, ModelPricing> = {
 // so direct lookups stay fast; anything not listed is resolved by getModelPricing()'s
 // family-aware fallback below.
 const MODEL_PRICING: Record<string, ModelPricing> = {
+  'claude-fable-5-2': FABLE_5_2,
+  'claude-mythos-5-2': FABLE_5_2,
+
   // Claude Fable 5.1 / Mythos 5.1 (2026-09) — reduced cache-read rate.
   'claude-fable-5-1': FABLE_5_1,
   'claude-mythos-5-1': FABLE_5_1,
@@ -498,7 +577,9 @@ const MODEL_PRICING: Record<string, ModelPricing> = {
   // Claude Opus 5 — same current-Opus tier rate, verified 2026-07-28.
   'claude-opus-5': OPUS_CURRENT,
 
-  // Claude Opus 5.5 has its own lower rates; do not alias it to Opus 5.
+  // Claude Opus 5.5 / 5.6 have their own lower rates; do not alias them to Opus 5.
+  'claude-opus-5-6': OPUS_55,
+  'anthropic/claude-opus-5-6': OPUS_55,
   'claude-opus-5-5': OPUS_55,
   'anthropic/claude-opus-5-5': OPUS_55,
 
@@ -519,11 +600,11 @@ const MODEL_PRICING: Record<string, ModelPricing> = {
   // Claude Opus 4 (2025-05-14)
   'claude-opus-4-20250514': OPUS_LEGACY,
 
-  // Claude Sonnet 5 — introductory $2 / $10 tier until 2026-09-01 (see
-  // SONNET_5_INTRO); the timestamp-aware switch lives in sonnet5PricingAt().
-  'claude-sonnet-5': SONNET_5_INTRO,
+  'claude-sonnet-5': SONNET_5,
 
-  // Sonnet 5.5 is a dedicated rate, not a generic Sonnet fallback.
+  // Sonnet 5.5 / 5.6 have a dedicated rate, not a generic Sonnet fallback.
+  'claude-sonnet-5-6': SONNET_55,
+  'anthropic/claude-sonnet-5-6': SONNET_55,
   'claude-sonnet-5-5': SONNET_55,
   'anthropic/claude-sonnet-5-5': SONNET_55,
 
@@ -539,6 +620,9 @@ const MODEL_PRICING: Record<string, ModelPricing> = {
 
   // Claude Sonnet 3.5 (2024-10-22)
   'claude-3-5-sonnet-20241022': SONNET,
+
+  'claude-haiku-5-5': HAIKU_55,
+  'anthropic/claude-haiku-5-5': HAIKU_55,
 
   // Claude Haiku 4.5 (2025-10)
   'claude-haiku-4-5-20251001': HAIKU_45,
@@ -572,6 +656,9 @@ function inferPricingByFamily(modelName: string): { pricing: ModelPricing; famil
 
   // --- Anthropic / Claude ---
   if (name.includes('fable') || name.includes('mythos')) {
+    if (/\b(?:fable|mythos)[._ -]+5[._ -]+2(?:\b|[._ -])/.test(name)) {
+      return { pricing: FABLE_5_2, family: 'Fable 5.2 (frontier tier)' };
+    }
     if (/\b(?:fable|mythos)[._ -]+5[._ -]+1(?:\b|[._ -])/.test(name)) {
       return { pricing: FABLE_5_1, family: 'Fable 5.1 (frontier tier)' };
     }
@@ -581,40 +668,35 @@ function inferPricingByFamily(modelName: string): { pricing: ModelPricing; famil
     if (name.includes('haiku-3') || name.includes('-3-5-haiku') || name.includes('-3-haiku')) {
       return { pricing: HAIKU_35, family: 'Haiku 3.5' };
     }
+    if (/\bhaiku[._ -]+5[._ -]+5(?:\b|[._ -])/.test(name)) {
+      return { pricing: HAIKU_55, family: 'Haiku 5.5' };
+    }
     return { pricing: HAIKU_45, family: 'Haiku 4.5' };
   }
   if (name.includes('opus')) {
-    if (/\bopus[._ -]+5[._ -]+5(?:\b|[._ -])/.test(name)) {
-      return { pricing: OPUS_55, family: 'Opus 5.5' };
+    if (/\bopus[._ -]+5[._ -]+[56](?:\b|[._ -])/.test(name)) {
+      return { pricing: OPUS_55, family: 'Opus 5.5 / 5.6' };
     }
     // Legacy Opus (4 / 4.1) is always in the exact map, so an unknown opus is
     // almost certainly a new-tier model.
     return { pricing: OPUS_CURRENT, family: 'Opus (current tier)' };
   }
   if (name.includes('sonnet')) {
-    if (/\bsonnet[._ -]+5[._ -]+5(?:\b|[._ -])/.test(name)) {
-      return { pricing: SONNET_55, family: 'Sonnet 5.5' };
+    if (/\bsonnet[._ -]+5[._ -]+[56](?:\b|[._ -])/.test(name)) {
+      return { pricing: SONNET_55, family: 'Sonnet 5.5 / 5.6' };
     }
-    // Sonnet 5 has its own (introductory) tier; 3.x / 4.x stay at $3 / $15.
+    // Sonnet 5 has its own tier; 3.x / 4.x stay at $3 / $15.
     // Checked after 5.5 so "sonnet-5-5" is not swallowed by the looser pattern.
     if (/sonnet[-_]?5/.test(name)) {
-      return { pricing: SONNET_5_INTRO, family: 'Sonnet 5' };
+      return { pricing: SONNET_5, family: 'Sonnet 5' };
     }
     return { pricing: SONNET, family: 'Sonnet' };
   }
 
   // --- Other providers ---
-  if (name.includes('gpt-6-astra')) {
-    return { pricing: GPT_6_ASTRA, family: 'OpenAI GPT-6 Astra' };
-  }
-  if (/\bgpt-6\.1-sol(?:\b|-)/.test(name)) {
-    return { pricing: GPT_61_SOL, family: 'OpenAI GPT-6.1 Sol' };
-  }
-  if (/\bgpt-6-sol(?:\b|-)/.test(name)) {
-    return { pricing: GPT_6_SOL, family: 'OpenAI GPT-6 Sol' };
-  }
-  if (/\bgpt-6-luna(?:\b|-)/.test(name)) {
-    return { pricing: GPT_6_LUNA, family: 'OpenAI GPT-6 Luna' };
+  const gpt6 = /\bgpt-6(?:\.\d+)?-(?:astra|sol|terra|luna)\b/.exec(name)?.[0];
+  if (gpt6 && NON_CLAUDE_PRICING[gpt6]) {
+    return { pricing: NON_CLAUDE_PRICING[gpt6], family: `OpenAI ${gpt6}` };
   }
   if (name.includes('gpt') || /(^|[^a-z])o[1-9]([^a-z]|$)/.test(name)) {
     return { pricing: NON_CLAUDE_PRICING['gpt-5'], family: 'OpenAI GPT' };
@@ -667,17 +749,13 @@ export function getCurrentEstimatePricing(modelName: string | undefined): ModelP
   return resolveModelPricing(modelName, false, false);
 }
 
-// Sonnet 5's $2 / $10 rate is introductory: usage from 2026-09-01 onward is
-// billed at the standard Sonnet tier. Undated lookups (UI rate display) use
-// "now" so the shown rate always matches what a request would cost today.
 // Keyed on the model label, not the resolved rate object, so a LiteLLM runtime
-// override (flat rates, no dates) cannot bypass the cutover.
-const SONNET_5_LABEL =
-  /^(?:[a-z0-9._-]+\/)*(?:(?:[a-z-]+\.)?anthropic\.)?(?:claude-)?sonnet-5(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?$/i;
+// override (flat rates, no dates) cannot reprice usage from before the cut.
+const SONNET_55_LABEL =
+  /^(?:[a-z0-9._-]+\/)*(?:(?:[a-z-]+\.)?anthropic\.)?(?:claude-)?sonnet-5[.-]5(?:-latest|[-@]\d{8})?(?:-v\d+(?::\d+)?)?$/i;
 
-function sonnet5PricingAt(modelName: string, atMs?: number): ModelPricing | null {
-  if (!SONNET_5_LABEL.test(modelName)) return null;
-  return (atMs ?? Date.now()) >= SONNET_5_STANDARD_START_MS ? SONNET : SONNET_5_INTRO;
+function isBeforeSonnet55CacheCut(modelName: string, atMs?: number): boolean {
+  return (atMs ?? Date.now()) < SONNET_55_CACHE_CUT_MS && SONNET_55_LABEL.test(modelName);
 }
 
 function resolveModelPricing(modelName: string | undefined, genericDefault: boolean,
@@ -697,14 +775,13 @@ function resolveModelPricing(modelName: string | undefined, genericDefault: bool
   // explicitly selects Bedrock, its known Claude rates must therefore take
   // precedence over both the generic Anthropic table and LiteLLM overrides.
   if (pricingBackend === 'aws-bedrock-in-region') {
-    const bedrockPricing = getBedrockPricing(modelName);
+    const bedrockPricing = getBedrockPricing(modelName, atMs);
     if (bedrockPricing) {
       return bedrockPricing;
     }
   }
 
-  const sonnet5 = sonnet5PricingAt(modelName, atMs);
-  if (sonnet5) return sonnet5;
+  if (isBeforeSonnet55CacheCut(modelName, atMs)) return SONNET_55_LAUNCH;
 
   // Try different variation matches (similar to ccusage logic)
   const variations = [modelName, `anthropic/${modelName}`, `claude-3-5-${modelName}`, `claude-3-${modelName}`, `claude-${modelName}`];
@@ -781,7 +858,7 @@ export function getExactModelPricing(modelName: string | undefined, atMs?: numbe
   }
   const base = modelName.replace(/\[[^\]]*\]\s*$/, '');
   if (pricingBackend === 'aws-bedrock-in-region') {
-    const bedrockPricing = getBedrockPricing(base);
+    const bedrockPricing = getBedrockPricing(base, atMs);
     if (bedrockPricing) {
       return bedrockPricing;
     }
@@ -795,7 +872,7 @@ export function getExactModelPricing(modelName: string | undefined, atMs?: numbe
   ];
   for (const variation of variations) {
     if (Object.prototype.hasOwnProperty.call(MODEL_PRICING, variation)) {
-      return sonnet5PricingAt(base, atMs) ?? MODEL_PRICING[variation];
+      return isBeforeSonnet55CacheCut(base, atMs) ? SONNET_55_LAUNCH : MODEL_PRICING[variation];
     }
   }
   return null;
@@ -828,16 +905,17 @@ export function calculateCostFromPricing(tokens: TokenUsage, pricing: ModelPrici
     cost += tokens.cache_read_input_tokens * pricing.cache_read_input_token_cost;
   }
 
-  return cost;
+  return cost * longPromptMultiplier(tokens, pricing);
 }
 
 /**
  * Break a model's cost down by token type (input / output / cache write / cache read).
  * The four components sum to the total cost.
  *
- * Honours two per-record billing modifiers when the usage carries them:
- * - speed: "fast" swaps in the fast-mode premium rates (Opus 4.7/4.8);
- * - inference_geo: "us" applies the 1.1x US-only inference multiplier.
+ * Honours three per-record billing modifiers when the usage carries them:
+ * - speed: "fast" swaps in the fast-mode premium rates (see FAST_MODE_PRICING);
+ * - inference_geo: "us" applies the 1.1x US-only inference multiplier;
+ * - a Haiku 5.5 prompt above 100K tokens applies its long-prompt multiplier.
  */
 export function calculateCostBreakdown(
   tokens: TokenUsage,
@@ -854,12 +932,12 @@ export function calculateCostBreakdown(
   if (!pricing) {
     return { input: 0, output: 0, cacheWrite: 0, cacheRead: 0 };
   }
-  const geo = tokens.inference_geo === 'us' ? 1.1 : 1;
+  const scale = (tokens.inference_geo === 'us' ? 1.1 : 1) * longPromptMultiplier(tokens, pricing);
   return {
-    input: tokens.input_tokens * (pricing.input_cost_per_token || 0) * geo,
-    output: tokens.output_tokens * (pricing.output_cost_per_token || 0) * geo,
-    cacheWrite: cacheCreationCost(tokens, pricing) * geo,
-    cacheRead: (tokens.cache_read_input_tokens || 0) * (pricing.cache_read_input_token_cost || 0) * geo,
+    input: tokens.input_tokens * (pricing.input_cost_per_token || 0) * scale,
+    output: tokens.output_tokens * (pricing.output_cost_per_token || 0) * scale,
+    cacheWrite: cacheCreationCost(tokens, pricing) * scale,
+    cacheRead: (tokens.cache_read_input_tokens || 0) * (pricing.cache_read_input_token_cost || 0) * scale,
   };
 }
 
@@ -870,7 +948,7 @@ export function calculateCostBreakdown(
  */
 export function getModelRatesPerMillion(
   modelName: string | undefined
-): { input: number; output: number; cacheWrite: number; cacheRead: number } | null {
+): { input: number; output: number; cacheWrite: number; cacheRead: number; over100kMultiplier?: number } | null {
   const pricing = getModelPricing(modelName);
   if (!pricing) {
     return null;
@@ -880,6 +958,7 @@ export function getModelRatesPerMillion(
     output: (pricing.output_cost_per_token || 0) * MILL,
     cacheWrite: (pricing.cache_creation_input_token_cost || 0) * MILL,
     cacheRead: (pricing.cache_read_input_token_cost || 0) * MILL,
+    ...(pricing.over_100k_prompt_multiplier ? { over100kMultiplier: pricing.over_100k_prompt_multiplier } : {}),
   };
 }
 
@@ -929,6 +1008,9 @@ function parseRuntimePricing(body: string): { prices: Record<string, ModelPricin
     if (typeof above1hr === 'number' && Number.isFinite(above1hr) && above1hr >= 0) {
       pricing.cache_creation_1h_input_token_cost = above1hr;
     }
+    // LiteLLM lists the long-prompt tier in fields that are not imported here.
+    const longPrompt = inferPricingByFamily(name)?.pricing.over_100k_prompt_multiplier;
+    if (longPrompt) pricing.over_100k_prompt_multiplier = longPrompt;
     prices[name] = pricing;
     count += 1;
   }

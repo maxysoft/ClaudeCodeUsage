@@ -18,9 +18,11 @@ import * as assert from 'node:assert/strict';
 
 import {
   calculateCostBreakdown,
+  calculateCostFromPricing,
   fetchLatestPricing,
   getExactModelPricing,
   getModelPricing,
+  getModelRatesPerMillion,
   setPricingBackend,
 } from '../pricing';
 import { calculateCostFromTokens } from './helpers/costTotal';
@@ -93,12 +95,12 @@ test('getModelPricing falls back to the right family for an unknown snapshot', (
   assert.equal(pricing!.input_cost_per_token, 5 / 1_000_000);
 });
 
-test('Sonnet 5 bills introductory $2/$10 before 2026-09-01 and standard $3/$15 after', () => {
+test('Sonnet 5 keeps $2/$10 after the cancelled 2026-09-01 increase', () => {
   const usage = { input_tokens: 1_000_000, output_tokens: 1_000_000 };
-  const intro = calculateCostFromTokens(usage, 'claude-sonnet-5', Date.parse('2026-07-15T00:00:00Z'));
-  const standard = calculateCostFromTokens(usage, 'claude-sonnet-5', Date.parse('2026-09-01T00:00:00Z'));
-  assert.ok(Math.abs(intro - 12) < 1e-9, `expected ~12 (intro), got ${intro}`);
-  assert.ok(Math.abs(standard - 18) < 1e-9, `expected ~18 (standard), got ${standard}`);
+  for (const day of ['2026-07-15', '2026-09-01', '2026-12-29']) {
+    const cost = calculateCostFromTokens(usage, 'claude-sonnet-5', Date.parse(`${day}T00:00:00Z`));
+    assert.ok(Math.abs(cost - 12) < 1e-9, `${day}: expected ~12, got ${cost}`);
+  }
 });
 
 test('fast mode swaps Opus 4.8 to its premium $10/$50 tier', () => {
@@ -112,6 +114,52 @@ test('fast mode swaps Opus 4.8 to its premium $10/$50 tier', () => {
     'claude-haiku-4-5'
   );
   assert.ok(Math.abs(noFastTier - 1) < 1e-9, `expected ~1, got ${noFastTier}`);
+});
+
+test('fast mode bills each current model at its published premium', () => {
+  const usage = {
+    input_tokens: 1_000_000, output_tokens: 1_000_000, cache_read_input_tokens: 1_000_000, speed: 'fast',
+  };
+  for (const [model, input, output, cacheRead] of [
+    ['claude-fable-5-2', 16, 80, 0.4],
+    ['claude-mythos-5-2', 16, 80, 0.4],
+    ['claude-opus-5-6', 8, 40, 0.4],
+    ['claude-opus-5-6[1m]', 8, 40, 0.4],
+    ['claude-opus-5-5', 8, 40, 0.4],
+    ['claude-opus-5', 10, 50, 1],
+    ['claude-opus-4-7', 30, 150, 3],
+  ] as const) {
+    const cost = calculateCostBreakdown(usage, model);
+    for (const [actual, expected] of [[cost.input, input], [cost.output, output], [cost.cacheRead, cacheRead]]) {
+      assert.ok(Math.abs(actual - expected) < 1e-9, `${model}: expected ${expected}, got ${actual}`);
+    }
+  }
+});
+
+test('Haiku 5.5 bills the whole request 5x once its prompt passes 100K tokens', () => {
+  const at = (usage: Parameters<typeof calculateCostFromTokens>[0]) =>
+    calculateCostFromTokens(usage, 'claude-haiku-5-5');
+  const near = (actual: number, expected: number) =>
+    assert.ok(Math.abs(actual - expected) < 1e-12, `expected ${expected}, got ${actual}`);
+
+  near(at({ input_tokens: 100_000, output_tokens: 1_000 }), 0.01 + 0.0005);
+  near(at({ input_tokens: 100_001, output_tokens: 1_000 }), 5 * (0.0100001 + 0.0005));
+  near(at({ input_tokens: 1_000, output_tokens: 0, cache_read_input_tokens: 100_000 }), 5 * (0.0001 + 0.001));
+  near(at({ input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0,
+    cache_creation: { ephemeral_1h_input_tokens: 100_001 } }), 5 * 0.0200002);
+  near(at({ input_tokens: 1_000, output_tokens: 1_000_000 }), 0.0001 + 0.5);
+
+  const usage = { input_tokens: 200_000, output_tokens: 1_000 };
+  near(calculateCostFromPricing(usage, getExactModelPricing('claude-haiku-5-5')!), at(usage));
+  near(calculateCostFromTokens(usage, 'claude-haiku-4-5'), 0.2 + 0.005);
+  assert.equal(getModelRatesPerMillion('claude-haiku-5-5')!.over100kMultiplier, 5);
+  assert.equal('over100kMultiplier' in getModelRatesPerMillion('claude-haiku-4-5')!, false);
+  setPricingBackend('aws-bedrock-in-region');
+  try {
+    near(at(usage), 5 * 1.1 * (0.02 + 0.0005));
+  } finally {
+    setPricingBackend('anthropic');
+  }
 });
 
 test('inference_geo "us" applies the 1.1x multiplier to every component', () => {
@@ -284,43 +332,39 @@ test('an unknown model is reported once, not once per priced record', () => {
   ]);
 });
 
-const SONNET_5_LAST_INTRO_MS = Date.parse('2026-08-31T23:59:59Z');
-const SONNET_5_FIRST_STANDARD_MS = Date.parse('2026-09-01T00:00:00Z');
+const LAST_BEFORE_CUT_MS = Date.parse('2026-10-06T23:59:59Z');
+const CACHE_CUT_MS = Date.parse('2026-10-07T00:00:00Z');
+const cacheRead = (label: string, atMs?: number) =>
+  Math.round(getModelPricing(label, atMs)!.cache_read_input_token_cost! * 1e9) / 1e3;
 
-test('getExactModelPricing applies the Sonnet 5 cutover at the record time', () => {
-  assert.equal(getExactModelPricing('claude-sonnet-5', SONNET_5_LAST_INTRO_MS)!.input_cost_per_token, 2 / 1_000_000);
-  assert.equal(getExactModelPricing('claude-sonnet-5', SONNET_5_FIRST_STANDARD_MS)!.input_cost_per_token, 3 / 1_000_000);
-  assert.equal(getExactModelPricing('claude-sonnet-5[1m]', SONNET_5_FIRST_STANDARD_MS)!.output_cost_per_token, 15 / 1_000_000);
-  assert.equal(getExactModelPricing('claude-sonnet-5-5', SONNET_5_FIRST_STANDARD_MS)!.input_cost_per_token, 2 / 1_000_000,
-    'Sonnet 5.5 has no introductory cutover');
-});
-
-test('Sonnet 5 cutover applies to bare, prefixed and dated labels only', () => {
-  for (const label of ['claude-sonnet-5', 'anthropic/claude-sonnet-5', 'claude-sonnet-5-20260715', 'sonnet-5']) {
-    assert.equal(getModelPricing(label, SONNET_5_LAST_INTRO_MS)!.input_cost_per_token, 2 / 1_000_000, label);
-    assert.equal(getModelPricing(label, SONNET_5_FIRST_STANDARD_MS)!.input_cost_per_token, 3 / 1_000_000, label);
-  }
-  assert.equal(getModelPricing('claude-sonnet-5-5', SONNET_5_FIRST_STANDARD_MS)!.input_cost_per_token, 2 / 1_000_000);
-  assert.equal(getModelPricing('claude-sonnet-5-6', SONNET_5_FIRST_STANDARD_MS)!.input_cost_per_token, 2 / 1_000_000,
-    'unknown 5.x label keeps the family fallback, not the Sonnet 5 cutover');
-});
-
-test('Sonnet 5 cutover covers Vertex, Bedrock and multi-segment proxy labels', () => {
+test('Sonnet 5.5 cache reads follow the 2026-10-07 price cut for every label form', () => {
   const labels = [
-    'claude-sonnet-5@20260715',
-    'us.anthropic.claude-sonnet-5-v1:0',
-    'anthropic.claude-sonnet-5-20260715-v1:0',
-    'openrouter/anthropic/claude-sonnet-5',
+    'claude-sonnet-5-5',
+    'claude-sonnet-5-5[1m]',
+    'sonnet-5-5',
+    'claude-sonnet-5.5',
+    'anthropic/claude-sonnet-5.5',
+    'claude-sonnet-5-5-latest',
+    'anthropic/claude-sonnet-5-5',
+    'openrouter/anthropic/claude-sonnet-5-5',
+    'claude-sonnet-5-5@20260928',
+    'us.anthropic.claude-sonnet-5-5-v1:0',
   ];
   for (const label of labels) {
-    assert.equal(getModelPricing(label, SONNET_5_LAST_INTRO_MS)!.input_cost_per_token, 2 / 1_000_000, label);
-    assert.equal(getModelPricing(label, SONNET_5_FIRST_STANDARD_MS)!.input_cost_per_token, 3 / 1_000_000, label);
+    assert.equal(cacheRead(label, LAST_BEFORE_CUT_MS), 0.2, label);
+    assert.equal(cacheRead(label, CACHE_CUT_MS), 0.1, label);
+    assert.equal(cacheRead(label), 0.1, label);
+  }
+  assert.equal(getExactModelPricing('claude-sonnet-5-5', LAST_BEFORE_CUT_MS)!.cache_read_input_token_cost, 0.2 / 1_000_000);
+  assert.equal(getExactModelPricing('claude-sonnet-5-5', CACHE_CUT_MS)!.cache_read_input_token_cost, 0.1 / 1_000_000);
+  for (const label of ['claude-sonnet-5', 'claude-sonnet-5-6']) {
+    assert.equal(cacheRead(label, LAST_BEFORE_CUT_MS), cacheRead(label, CACHE_CUT_MS), label);
   }
   setPricingBackend('aws-bedrock-in-region');
   try {
     for (const label of labels) {
-      assert.equal(getModelPricing(label, SONNET_5_LAST_INTRO_MS)!.input_cost_per_token, 3.3 / 1_000_000, label);
-      assert.equal(getModelPricing(label, SONNET_5_FIRST_STANDARD_MS)!.input_cost_per_token, 3.3 / 1_000_000, label);
+      assert.equal(cacheRead(label, LAST_BEFORE_CUT_MS), 0.22, label);
+      assert.equal(cacheRead(label, CACHE_CUT_MS), 0.11, label);
     }
   } finally {
     setPricingBackend('anthropic');
@@ -328,7 +372,7 @@ test('Sonnet 5 cutover covers Vertex, Bedrock and multi-segment proxy labels', (
 });
 
 // Keep last: LiteLLM overrides are module state for the rest of this file.
-test('a LiteLLM override cannot replace the dated Sonnet 5 tiers', async (context) => {
+test('a LiteLLM override cannot reprice Sonnet 5.5 usage from before the cache cut', async (context) => {
   class Response extends EventEmitter { statusCode = 200; headers = {}; setEncoding() {} resume() {} destroy() {} }
   class Request extends EventEmitter { destroy() {} }
   const response = new Response();
@@ -339,16 +383,21 @@ test('a LiteLLM override cannot replace the dated Sonnet 5 tiers', async (contex
   const fetched = fetchLatestPricing();
   await Promise.resolve();
   response.emit('data', JSON.stringify({
-    'claude-sonnet-5': { input_cost_per_token: 7 / 1_000_000, output_cost_per_token: 70 / 1_000_000 },
+    'claude-sonnet-5-5': { input_cost_per_token: 7 / 1_000_000, cache_read_input_token_cost: 6 / 1_000_000 },
     'claude-opus-5': { input_cost_per_token: 9 / 1_000_000 },
-    'claude-sonnet-5-6': { input_cost_per_token: 8 / 1_000_000 },
+    'claude-haiku-5-5': { input_cost_per_token: 1 / 1_000_000 },
+    'openrouter/anthropic/claude-haiku-5-5': { input_cost_per_token: 1 / 1_000_000 },
   }));
   response.emit('end');
   await fetched;
 
-  assert.equal(getModelPricing('claude-sonnet-5', SONNET_5_LAST_INTRO_MS)!.input_cost_per_token, 2 / 1_000_000);
-  assert.equal(getModelPricing('claude-sonnet-5', SONNET_5_FIRST_STANDARD_MS)!.output_cost_per_token, 15 / 1_000_000);
+  assert.equal(cacheRead('claude-sonnet-5-5', LAST_BEFORE_CUT_MS), 0.2);
+  assert.equal(cacheRead('claude-sonnet-5-5', CACHE_CUT_MS), 6, 'overrides apply after the cut');
   assert.equal(getModelPricing('claude-opus-5')!.input_cost_per_token, 9 / 1_000_000, 'other overrides still apply');
-  assert.equal(getModelPricing('claude-sonnet-5-6', SONNET_5_FIRST_STANDARD_MS)!.input_cost_per_token, 8 / 1_000_000,
-    'an unlisted Sonnet 5.x label honours its LiteLLM override');
+  for (const model of ['claude-haiku-5-5', 'openrouter/anthropic/claude-haiku-5-5']) {
+    for (const [prompt, expected] of [[100_000, 0.1], [200_000, 1]]) {
+      const cost = calculateCostFromTokens({ input_tokens: prompt, output_tokens: 0 }, model);
+      assert.ok(Math.abs(cost - expected) < 1e-9, `${model} ${prompt}: expected ${expected}, got ${cost}`);
+    }
+  }
 });

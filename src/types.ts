@@ -444,6 +444,8 @@ export interface ModelPricing {
   // any 1-hour cache-write tokens fall back to the 5-minute rate above.
   cache_creation_1h_input_token_cost?: number;
   cache_read_input_token_cost?: number;
+  // Applied to every rate of a request whose prompt exceeds 100K tokens.
+  over_100k_prompt_multiplier?: number;
 }
 
 export type SupportedLanguage = 'en' | "de-DE" | 'zh-TW' | 'zh-CN' | 'ja' | 'ko' | 'pt-BR' | 'id';

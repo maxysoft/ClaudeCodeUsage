@@ -2192,7 +2192,9 @@ test('Today and rolling 30 days share the configured local-day map across DST', 
 
 test('Claude project-day aggregates stay incremental and feed the 90-day matrix without body rereads', async () => {
   const previousTimeZone = I18n.getTimezone();
+  const previousNow = Date.now;
   I18n.setTimezone('UTC');
+  Date.now = () => Date.parse('2026-08-22T12:00:00.000Z');
   try {
     const { root, first } = await fixture();
     const cold = await updateClaudeUsageIndex(createClaudeUsageIndex(), root, {
@@ -2242,6 +2244,7 @@ test('Claude project-day aggregates stay incremental and feed the 90-day matrix 
       ],
     );
   } finally {
+    Date.now = previousNow;
     I18n.setTimezone(previousTimeZone);
   }
 });
@@ -3632,7 +3635,7 @@ test('This Week daily rows come from day aggregates and equal the full record gr
     for (let hour = 0; hour < 72 * 24; hour += 5) {
       const at = new Date(start + hour * 3_600_000).toISOString();
       lines.push(usageLine(`h${hour}`, 10 + hour, 1 + (hour % 3), {
-        timestamp: at, model: hour % 2 ? 'claude-sonnet-5' : 'claude-opus-4-7',
+        timestamp: at, model: hour % 2 ? 'claude-sonnet-4-6' : 'claude-opus-4-7',
       }));
       if (hour % 7 === 0) lines.push(promptLine(`p${hour}`, at));
     }

@@ -316,9 +316,11 @@ previously unknown model-shaped label can produce one warning, with at most 128
 retained labels (160 characters each) and one suppression summary. Malformed,
 oversized, or path-shaped labels share an anonymous placeholder. Refreshes and
 label churn never reset the budget; fallback pricing remains active after the
-budget is exhausted. Recognized Opus 5.5, Sonnet 5.5, GPT-6.1 Sol, GPT-6 Sol,
-and GPT-6 Luna aliases use their own verified Standard/cache rates without
-producing unknown-model warnings. Sol generations have different cache-read
+budget is exhausted. Recognized Fable 5.2, Opus 5.5/5.6, Sonnet 5.5/5.6,
+Haiku 5.5, and GPT-6 to GPT-6.3 aliases use their own verified Standard/cache
+rates without producing unknown-model warnings. Claude records are priced per
+request, so Haiku 5.5's higher rate for prompts above 100K tokens and the Sonnet
+5.5 cache-read cut of 2026-10-07 apply to each record. Sol generations have different cache-read
 rates. Aggregate data does not establish request-specific Fast/Batch/Flex,
 long-context or regional OpenAI surcharges, so none is invented. Exact-price
 coverage for Codex/weekly value excludes family/default fallback rates; Claude's

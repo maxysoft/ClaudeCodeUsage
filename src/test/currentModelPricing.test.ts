@@ -3,9 +3,23 @@ import * as assert from 'node:assert/strict';
 import { ClaudeDataLoader } from '../dataLoader';
 import { calculateCostBreakdown, getExactModelPricing, getModelPricing, setPricingBackend } from '../pricing';
 
-// Official Standard rates checked 2026-09-30. Never infer exact coverage for
+// Official Standard rates checked 2026-12-29. Never infer exact coverage for
 // a new dated ID merely because it contains the same model-family keyword.
+const claudeRates = [
+  { id: 'claude-fable-5-2', input: 8, output: 40, write: 10, write1h: 16, read: 0.2 },
+  { id: 'claude-mythos-5-2', input: 8, output: 40, write: 10, write1h: 16, read: 0.2 },
+  { id: 'claude-opus-5-6', input: 4, output: 20, write: 5, write1h: 8, read: 0.2 },
+  { id: 'claude-opus-5-5', input: 4, output: 20, write: 5, write1h: 8, read: 0.2 },
+  { id: 'claude-sonnet-5-6', input: 2, output: 10, write: 2.5, write1h: 4, read: 0.1 },
+  { id: 'claude-sonnet-5-5', input: 2, output: 10, write: 2.5, write1h: 4, read: 0.1 },
+  { id: 'claude-sonnet-5', input: 2, output: 10, write: 2.5, write1h: 4, read: 0.2 },
+  { id: 'claude-haiku-5-5', input: 0.1, output: 0.5, write: 0.125, write1h: 0.2, read: 0.01 },
+];
 const openAiRates = [
+  { id: 'gpt-6.3-astra', input: 8, output: 40, write: 10, read: 0.4 },
+  { id: 'gpt-6.2-astra', input: 8, output: 40, write: 10, read: 0.4 },
+  { id: 'gpt-6.2-sol', input: 2, output: 10, write: 2.5, read: 0.1 },
+  { id: 'gpt-6.1-terra', input: 1, output: 5, write: 1.25, read: 0.05 },
   { id: 'gpt-6.1-sol', input: 2, output: 10, write: 2.5, read: 0.1 },
   { id: 'gpt-6-sol', input: 2, output: 10, write: 2.5, read: 0.2 },
   { id: 'gpt-6-luna', input: 0.1, output: 0.5, write: 0.125, read: 0.01 },
@@ -26,7 +40,52 @@ test('pricing helpers tolerate non-string runtime model values without coercing 
   }
 });
 
-test('current GPT-6 Sol/Luna and GPT-6.1 Sol exact IDs use official Standard rates', () => {
+const perMillion = (rate: number | undefined) => Math.round(rate! * 1e10) / 1e4;
+
+test('current Claude models use official rates directly and +10% on Bedrock in-region', () => {
+  const originalWarn = console.warn;
+  let warnings = 0;
+  console.warn = () => { warnings += 1; };
+  try {
+    for (const [backend, premium] of [['anthropic', 1], ['aws-bedrock-in-region', 1.1]] as const) {
+      setPricingBackend(backend);
+      for (const rate of claudeRates) {
+        // AWS publishes no Sonnet 5 figure that confirms the cancelled increase.
+        if (backend === 'aws-bedrock-in-region' && rate.id === 'claude-sonnet-5') continue;
+        for (const id of [rate.id, `${rate.id}[1m]`]) {
+          for (const pricing of [getModelPricing(id), getExactModelPricing(id)]) {
+            assert.ok(pricing, id);
+            assert.deepEqual([
+              pricing.input_cost_per_token, pricing.output_cost_per_token,
+              pricing.cache_creation_input_token_cost, pricing.cache_creation_1h_input_token_cost,
+              pricing.cache_read_input_token_cost,
+            ].map(perMillion), [rate.input, rate.output, rate.write, rate.write1h, rate.read]
+              .map((value) => perMillion(value * premium / 1e6)), `${backend} ${id}`);
+          }
+        }
+      }
+    }
+    assert.equal(warnings, 0);
+  } finally {
+    console.warn = originalWarn;
+    setPricingBackend('anthropic');
+  }
+});
+
+test('dated snapshots of current models inherit their own generation, never a neighbour', () => {
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  try {
+    for (const { id } of [...claudeRates, ...openAiRates]) {
+      assert.deepEqual(getModelPricing(`${id}-20990101`), getModelPricing(id), id);
+      assert.equal(getExactModelPricing(`${id}-20990101`), null, id);
+    }
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
+test('current GPT-6 exact IDs use official Standard rates', () => {
   setPricingBackend('anthropic');
   for (const rate of openAiRates) {
     for (const id of [rate.id, `openai/${rate.id}`]) {
@@ -57,7 +116,7 @@ test('Sonnet 5.5 has dedicated Standard and TTL-specific cache prices', () => {
       output_cost_per_token: 10 / 1_000_000,
       cache_creation_input_token_cost: 2.5 / 1_000_000,
       cache_creation_1h_input_token_cost: 4 / 1_000_000,
-      cache_read_input_token_cost: 0.2 / 1_000_000,
+      cache_read_input_token_cost: 0.1 / 1_000_000,
     });
   }
 });
@@ -72,7 +131,7 @@ test('Sonnet 5.5 uses the explicit Bedrock regional premium', () => {
       assert.equal(pricing.output_cost_per_token, 11 / 1_000_000, id);
       assert.equal(pricing.cache_creation_input_token_cost, 2.75 / 1_000_000, id);
       assert.equal(pricing.cache_creation_1h_input_token_cost, 4.4 / 1_000_000, id);
-      assert.equal(pricing.cache_read_input_token_cost, 0.22 / 1_000_000, id);
+      assert.equal(pricing.cache_read_input_token_cost, 0.11 / 1_000_000, id);
     }
   } finally {
     setPricingBackend('anthropic');
@@ -85,7 +144,7 @@ test('new known models emit no pricing warnings across repeated render passes', 
   console.warn = () => { warnings += 1; };
   try {
     for (let index = 0; index < 10_000; index += 1) {
-      for (const id of [...openAiRates.map(rate => rate.id), 'claude-sonnet-5-5']) {
+      for (const id of [...openAiRates, ...claudeRates].map(rate => rate.id)) {
         getModelPricing(id);
         getExactModelPricing(id);
       }
@@ -99,7 +158,7 @@ test('new known models emit no pricing warnings across repeated render passes', 
 });
 
 test('known GPT-6 Sol/Luna and GPT-6.1 Sol report a verified 1.05M context', () => {
-  for (const rate of openAiRates) {
+  for (const rate of openAiRates.filter(({ id }) => /^gpt-6(?:\.1-sol|-sol|-luna)$/.test(id))) {
     const context = ClaudeDataLoader.getCurrentContextInfo([{
       timestamp: new Date().toISOString(),
       message: { model: rate.id, usage: { input_tokens: 100, output_tokens: 10 } },

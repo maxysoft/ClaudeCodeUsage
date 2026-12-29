@@ -7545,7 +7545,8 @@ export class UsageWebviewProvider {
             ' · ' +
             cacheRead +
             ' ' +
-            this.formatRate(rates.cacheRead) +
+            this.formatRate(rates.cacheRead)
+            + (rates.over100kMultiplier ? ` · &gt;100K ×${rates.over100kMultiplier}` : '') +
             '</div>'
           : '';
 

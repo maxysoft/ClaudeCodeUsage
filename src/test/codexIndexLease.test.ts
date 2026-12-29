@@ -8,8 +8,10 @@ import {
   rmdir,
   symlink,
   unlink,
+  utimes,
   writeFile,
 } from 'node:fs/promises';
+import * as fsPromises from 'node:fs/promises';
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
 import * as os from 'node:os';
@@ -19,6 +21,8 @@ import {
   CodexIndexLeaseBusyError,
   CodexIndexLeaseCancelledError,
   acquireCodexIndexLease,
+  observeLease,
+  reapObservedLease,
 } from '../providers/codex/codexIndexLease';
 
 async function writeLeaseOwner(
@@ -311,6 +315,69 @@ test('release can be retried after a transient lock read failure', async () => {
     await rm(owner.path, { recursive: true, force: true });
     await rename(heldOwnerPath, owner.path);
     await lease.release();
+    await assert.rejects(readdir(lockPath), { code: 'ENOENT' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+// POSIX rename() replaces an empty directory by itself, so the Windows path is
+// exercised through observeLease/reapObservedLease directly.
+test('an empty lock directory left by an interrupted release is reclaimed after a grace period', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ccu-codex-lease-empty-'));
+  try {
+    const lockPath = path.join(root, 'index.json.lock');
+    const now = Date.now();
+    await mkdir(lockPath);
+
+    const fresh = await observeLease(lockPath, now, 45_000, () => true);
+    assert.deepEqual(fresh, { emptyDir: true, stale: false });
+    assert.equal(await reapObservedLease(lockPath, fresh!), false);
+
+    const old = new Date(now - 60_000);
+    await utimes(lockPath, old, old);
+    const stale = await observeLease(lockPath, now, 45_000, () => true);
+    assert.deepEqual(stale, { emptyDir: true, stale: true });
+
+    await writeFile(path.join(lockPath, 'late-owner'), 'keep', 'utf8');
+    assert.equal(await reapObservedLease(lockPath, stale!), false);
+    assert.equal(await readFile(path.join(lockPath, 'late-owner'), 'utf8'), 'keep');
+
+    await unlink(path.join(lockPath, 'late-owner'));
+    assert.equal(await reapObservedLease(lockPath, stale!), true);
+    await assert.rejects(readdir(lockPath), { code: 'ENOENT' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('a busy lock directory neither fails a finished release nor blocks the next owner', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ccu-codex-lease-ebusy-'));
+  const busy = (times: number) => {
+    const real = fsPromises.rmdir;
+    return t.mock.method(require('node:fs/promises'), 'rmdir', async (target: string) => {
+      if (times-- > 0) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+      return real(target);
+    });
+  };
+  try {
+    const indexPath = path.join(root, 'index.json');
+    const lockPath = `${indexPath}.lock`;
+    const lease = await acquireCodexIndexLease(indexPath);
+    const release = busy(Infinity);
+    await lease.release();
+    assert.equal(release.mock.callCount(), 3);
+    release.mock.restore();
+    assert.deepEqual(await readdir(lockPath), []);
+
+    await writeLeaseOwner(lockPath, { pid: 424242, token: 'dead-owner', createdAt: 1_000 });
+    const reap = busy(1);
+    const next = await acquireCodexIndexLease(indexPath, {
+      isProcessAlive: (pid) => pid === process.pid, timeoutMs: 0,
+    });
+    assert.equal(reap.mock.callCount(), 1);
+    reap.mock.restore();
+    await next.release();
     await assert.rejects(readdir(lockPath), { code: 'ENOENT' });
   } finally {
     await rm(root, { recursive: true, force: true });

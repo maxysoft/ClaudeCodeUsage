@@ -726,16 +726,19 @@ test('overlapping unattributed Codex epochs never share usage for an allowance e
   assert.equal(points[0].confidence, 'usage-only');
 });
 
-test('Claude weekly value prices Sonnet 5 at the rate of each record date', () => {
+test('Claude weekly value prices Sonnet 5.5 cache reads at the rate of each record date', () => {
   const record = (timestamp: string) => ({
     type: 'assistant',
     timestamp,
-    message: { model: 'claude-sonnet-5', usage: { input_tokens: 1_000_000, output_tokens: 0 } },
+    message: {
+      model: 'claude-sonnet-5-5',
+      usage: { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 1_000_000 },
+    },
   }) as ClaudeUsageRecord;
   assert.deepEqual(
-    claudeWeeklyEquivalentUsage([record('2026-08-31T12:00:00Z'), record('2026-09-02T12:00:00Z')])
+    claudeWeeklyEquivalentUsage([record('2026-10-06T12:00:00Z'), record('2026-10-08T12:00:00Z')])
       .map((row) => Math.round(row.equivalentUsd * 1e6) / 1e6),
-    [2, 3],
+    [0.2, 0.1],
   );
 });
 

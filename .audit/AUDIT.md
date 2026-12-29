@@ -1,6 +1,6 @@
 # Audit record: ClaudeCodeUsage fork
 
-Repo `maxysoft/ClaudeCodeUsage`. Current version v2.18.1, HEAD fix branch `fix/audit-2026-11-14` at `2a474ef` (plus this audit commit). Rounds: 2026-10-04, 2026-10-18, 2026-10-20, 2026-11-01, 2026-11-14, 2026-11-15. This file replaces every earlier `.audit/` working file.
+Repo `maxysoft/ClaudeCodeUsage`. Current version v2.18.2 on `main`. Rounds: 2026-10-04, 2026-10-18, 2026-10-20, 2026-11-01, 2026-11-14, 2026-11-15, 2026-12-29. This file replaces every earlier `.audit/` working file.
 
 ## Header
 
@@ -12,6 +12,7 @@ Repo `maxysoft/ClaudeCodeUsage`. Current version v2.18.1, HEAD fix branch `fix/a
 | 2026-11-01 | Fix round for 2026-10-20 items, review `027304d..820f0a2`, final verify at `fa5dad0`, review of the upstream v2.5.1 merge | `027304d`, merge `c5a18f4` | `f9db6ce`, `a62a602`, `5dfdd1f`, `820f0a2`, `55a2b90`, `fa5dad0`, `399c4e8`, `48566dc` squashed into `4291292`; merge F1/F2 fixed by `a185731` |
 | 2026-11-14 | Webview security surface (handler 2640-3341 and sinks, `miniMarkdown.ts`) never read before, plus status of all older ids at HEAD. Audit only, no code changed | `a185731` | none |
 | 2026-11-15 | Fix of the 12 issues from 2026-11-14 plus review of the fix branch | `33d5a29` | `406dedb`, `a27c86c`, `c30d06d`, `b659146`, `5437149`, `fb73adb`, `5f170c4`, `753ec45`, `0dbb364`, `8f76b2f`, `73968b7`, `0961643`, `acf7228`, `3a56763`, `9a5363d`, `d7631ff`, `dd6307b`, `8c37baf`, `6658137`, `0dba2e2`, `6c24e00`, `baf8c5b`; release `2a474ef` (v2.18.1) |
+| 2026-12-29 | Review of the 2.18.2 patch (prices, empty lock directories, packaging-tool CVEs), Opus + Fable, 8 + 5 mutation proofs, Jev for 11 findings, no Astra call | `47cbae3` | `55ea48a`, `1088a39`, `89c9e4c`, `d97a4f8` on `fix/pricing-2.18.2`, squashed into the v2.18.2 commit on `main` |
 
 Process: each unit read by an Opus and a Fable reader (some slots denied by the auto-mode classifier), arbitration by a fresh Opus agent, TypeSafe (Jev) for severity and fix-now, Astra for security-sensitive hunks, main verified every finding in code. 2026-11-15: four builders in worktrees (Opus: markdown, webview security, quota; Sonnet: dead code), one Sonnet risk hunt, Opus + Fable readers on markdown, webview and quota, Fable only on the dead-code deletion, Jev for 12 findings plus the version choice, Astra twice (round 1 and fix-round final look). Maintainer decision on issue 3: keep API-key entry in the dashboard, with an extension-side modal on advice.apiUrl host change and on secret delete/replace. Machine checks (tsc, node suite in Docker, osv-scanner) ran first. Outcomes below follow the 2026-11-14 status check (`open-items.md`) and its triage.
 
@@ -27,7 +28,8 @@ Ids are prefixed by round. Round-1 findings of the fix-branch review are `1018-R
 | 1101 | 11 | 1 | 1 | 0 | 13 |
 | 1114 | 8 | 0 | 0 | 0 | 8 |
 | 1115 | 9 | 4 | 1 | 0 | 14 |
-| all | 126 | 96 | 6 | 2 | 230 |
+| 1229 | 8 | 7 | 1 | 1 | 17 |
+| all | 134 | 103 | 7 | 3 | 247 |
 
 The 1018 count is 175: 153 ledger ids (7 HIGH, 39 MEDIUM, 107 LOW), 4 merge rows, 15 round-1 review rows and 3 builder open notes (`1018-N*`, not reader findings). The 1101 row counts the 2026-11-01 review (7) and the v2.5.1 merge review (6). The 1114 and 1115 rows count the 2026-11-14 audit (8) and the 2026-11-15 round (14). On 2026-11-15 the 12 issues of 2026-11-14 flipped 14 existing rows to fixed: all 8 `1114-*`, plus `1018-B26`, `1018-B31`, `1018-B55`, `1101-merge-F3`, `1101-merge-F4`, `1101-merge-F5` (issue 8 matches both `1114-L1` and `1018-B55`; issue 9 matches `1114-L2` and `1101-merge-F4`). No issue lacked a row.
 
@@ -267,10 +269,27 @@ Outcome is one of fixed, deferred, rejected-noise, won't fix. Gone (code deleted
 | 1115-12 | src/adviceEffectiveness/versionedPersistence.ts:26 | LOW | Fable | fixed | Test-only toComparableTaskPairs re-export removed. 6c24e00. |
 | 1115-13 | src/conversationLog.ts:117 | MEDIUM | Opus | fixed | `/\s+$/` was quadratic (40k spaces 1.06 s, red test 26.9 s); `trimEnd()`. baf8c5b. |
 | 1115-14 | src/webview.ts:3190-3199 | LOW | risk hunt (Sonnet) | deferred | Delete loop swallows trash errors; a trash failure shows "not found". |
+| 1229-1 | src/pricing.ts parseRuntimePricing | MEDIUM | Opus, Fable | fixed | A LiteLLM price refresh dropped Haiku 5.5's 5x tier for prompts above 100K; the built-in multiplier is carried over. |
+| 1229-2 | src/pricing.ts SONNET_55_LABEL | LOW | Opus, Fable | fixed | `5.5` and `-latest` labels missed the price in force before 2026-10-07. |
+| 1229-3 | src/webview.ts model row | LOW | Opus, Fable | fixed | Haiku 5.5 rates now show `>100K ×5`. |
+| 1229-4 | src/test/pricing.test.ts | LOW | Fable | fixed | Bedrock Haiku 5.5 tier had no test. |
+| 1229-5 | CHANGELOG.md | LOW | Opus, Fable | fixed | Wording on Sonnet 5, Haiku 5.5, Codex totals and fast mode. |
+| 1229-6 | src/providers/codex/codexIndexLease.ts reapObservedLease | LOW | Fable | fixed | A busy directory after removing a dead owner failed the acquire. |
+| 1229-7 | src/providers/codex/codexIndexLease.ts release | LOW | Fable | fixed | Release threw after three busy attempts; the next acquirer reclaims the directory. |
+| 1229-8 | src/providers/codex/codexIndexLease.ts acquire | LOW | Fable | fixed | Windows publish retries ran without a pause. Not run on Windows. |
+| 1229-9 | src/weeklyValue.ts claudeEquivalentRow | LOW | Fable | deferred | Weekly value ignores `speed` and `inference_geo`; older than this patch (Jev now 0.30). |
+| 1229-10 | src/pricing.ts fastModePricing | LOW | Fable | deferred | Fast mode ignores the Bedrock table and prefixed labels; older than this patch (Jev now 0.14). |
+| 1229-11 | src/pricing.ts NON_CLAUDE_PRICING | LOW | Fable | deferred | `gpt-5.2-codex`, `gpt-5.1-codex*`, `gpt-5-codex` have no exact price; not on OpenAI's page, upstream carries them, comes with the 2.6.3 merge. |
+| 1229-12 | src/pricing.ts getExactModelPricing | LOW | Fable | deferred | Dated ids of new models would be unpriced in weekly value; Anthropic publishes these ids without a date. |
+| 1229-13 | src/providers/codex/codexIndexLease.ts observeLease | LOW | Fable | deferred | `lstat` can fail with `EPERM` on a delete-pending directory on Windows; not reproducible here. |
+| 1229-14 | src/pricing.ts scaled | LOW | Fable | deferred | Would also scale the long-prompt multiplier; no model has both today. |
+| 1229-15 | src/providers/codex/codexIndexLease.ts EMPTY_DIR_STALE_MS | LOW | Fable | won't fix | The 2 s wait is not needed for safety; kept to match upstream. |
+| 1229-16 | src/test/claudeIncrementalIndex.test.ts This Week test | LOW | Opus | rejected-noise | Fixture model swapped so the byte-identical check stays strict; the difference is float addition order (max 1.4e-14). |
+| 1229-17 | src/dataLoader.ts contextWindowFor | LOW | main | deferred | Haiku 5.5 has a 1M context window but is shown with 200K; GPT-6.1 Terra, 6.2 and 6.3 fall back to an estimated 200K. |
 
 ## Open items
 
-Most severe first. Status at `2a474ef` after the 2026-11-15 fix round; the 12 issues of 2026-11-14 are fixed and removed from this list.
+Most severe first. Status after the 2026-12-29 patch.
 
 1. `1115-5` MEDIUM `src/extension.ts:4550`: same-account token rotation blanks the quota, which stays blank during 429 backoff. Deferred by Jev; no account id exists before a fetch.
 2. `1101-merge-A1` LOW: unbounded credential file read (`claudeApiClient.ts` loadCredentials).
@@ -280,6 +299,7 @@ Most severe first. Status at `2a474ef` after the 2026-11-15 fix round; the 12 is
 6. LOW: `1004-8`, `1004-11`, `1018-A73` (latent: no locale string contains an apostrophe today), and the remaining deferred `1018-A*`/`1018-B*` rows. About 4,500 production lines in the 2026-10-18 report were flagged removable or movable to tests; the dead-code blocks not yet deleted are in those rows (unused exports, test-only functions, locale copy in `webview.ts`, duplicated parsers, schema migrations).
 7. Sixteen `1018-*` rows have undecided status (not traced at HEAD): A46, A48, A68, A69, A79, A81, A86, B19, B30, B32, B33, B34, B49, B56, B58, B60.
 8. Accepted trade-offs from 2026-11-15: link text gets emphasis like plain text; the secret-delete modal shows even when no key is stored; the client still sends dead cwd/title fields; dropped rows found at startup load are logged at the next load.
+9. LOW from 2026-12-29: `1229-9` to `1229-14` and `1229-17`. The Bedrock Sonnet 5 rate stays at $3.30/$16.50 because AWS shows no figure that confirms the cancelled increase.
 
 ### Coverage gaps still open
 
@@ -299,6 +319,8 @@ Most severe first. Status at `2a474ef` after the 2026-11-15 fix round; the 12 is
 | 2026-11-01 (final, `fa5dad0`) | osv-scanner 2.7.0 | both (197 packages in build-tools) | No issues found |
 | 2026-11-14 | osv-scanner v2.7.1 | both (9 and 197 packages) | No issues found |
 | 2026-11-15 | osv-scanner v2.7.1 | `package-lock.json`, `.github/build-tools/package-lock.json` | No issues found |
+| 2026-12-29 (before) | osv-scanner v2.7.1, `npm audit` | same two | 5 in `.github/build-tools` (not shipped): GHSA-cf2h-pxjq-68xw (8.7), GHSA-hqmv-qgp3-jx75, GHSA-c859-jr93-m5j4 `minimatch` 11.0.3; GHSA-wp8c-jm64-5g84 (8.7) `parse5` 8.0.1; GHSA-rfgr-cjwv-66j6 `semver` 7.8.5. The CI audit step exits 1 on them |
+| 2026-12-29 (after) | same | same two | No issues found: `minimatch` 11.0.10, `parse5` 8.1.1, `semver` 7.8.6, versions published before 2026-12-15 |
 
 The extension has no runtime dependencies. Supply-chain notes: see `1018-merge-S1` and `1018-merge-S2`.
 
@@ -313,5 +335,6 @@ The extension has no runtime dependencies. Supply-chain notes: see `1018-merge-S
 | 2026-11-01 | baseline, final node suite, Playwright week-tab + local-data-controls | baseline 2776 / 2773; final 2785 / 2782 / 0 fail / 3 skipped; Playwright 11 passed (10.0 s, final 7.9 s) |
 | 2026-11-14 | tsc, node suite in Docker `node:26@sha256:e18c3ccdf7d71619990b0e85639f506e2028a95410999cab24cc373cbd10e0ac`, tsc strict | tsc clean, 2986 tests / 2983 pass / 0 fail / 3 skipped; strict: 16 unused plus 2 missing-return (`webview.ts:5026` intentional); Playwright not run |
 | 2026-11-15 (HEAD `2a474ef`) | tsc, node suite in Docker `node:26`, Playwright subset in `mcr.microsoft.com/playwright:v1.64.1-noble` (advice-effectiveness, claude-settings, local-data-controls, project-usage-matrix, api-heatmap, api-heatmap-compact, dashboard-live-refresh, weekly-quota-pace) | tsc clean, 2996 tests / 2993 pass / 0 fail / 3 skipped; Playwright 195 passed (8.2 min) |
+| 2026-12-29 | tsc, node suite and `.github/scripts` tests in `mcr.microsoft.com/playwright:v1.66.1-noble` (Node 26.15.1), VSIX build and `verify-vsix.mjs`, Playwright 1.64.1 week-tab, dashboard-live-refresh, local-data-controls (16 passed) | tsc clean; 2879 tests / 2876 pass / 0 fail / 3 skipped; 121 pass; VSIX ok. The baseline had 1 failure: a test with fixed August dates left its 90-day window |
 
 Astra security passes: 2026-10-18 fix round $0.268, merge-review unlisted; 2026-10-20 $0.172; 2026-11-01 $0.104 (CRED hunks), $0.050 (final look, none), $0.130 (v2.5.1 merge); 2026-11-14 $0.175; 2026-11-15 $0.157 (round 1: markdown none, webview MEDIUM race) + $0.057 (final look, none).

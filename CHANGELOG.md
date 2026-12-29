@@ -4,6 +4,27 @@ All notable changes to this fork compared to upstream
 [`jack21/ClaudeCodeUsage`](https://github.com/jack21/ClaudeCodeUsage) (last
 upstream merge: 2.5.1 / `a5bc41d`). Format follows [Keep a Changelog](https://keepachangelog.com).
 
+## [2.18.2] — 2026-12-29
+
+### Fixed
+
+- **Claude costs** — current models use Anthropic's published prices. Past usage is recalculated with them.
+  - Haiku 5.5 was counted at up to 10 times its price, Fable 5.2 and Opus 5.6 at 25% too much (cache reads up to 5 times).
+  - Sonnet 5.5 and 5.6 cache reads cost $0.10 per million tokens. Sonnet 5.5 usage before the price cut of 2026-10-07 keeps $0.20.
+  - Sonnet 5 costs $2/$10 again: 2.18.1 charged $3/$15 from 2026-09-01, but Anthropic cancelled that rise. With the AWS Bedrock price table, Sonnet 5 is unchanged because AWS shows no new figure.
+  - Haiku 5.5 requests with a prompt above 100,000 tokens use the higher long-prompt price. The model list shows it as `>100K ×5`.
+  - Fast mode is priced for Fable 5.2, Opus 5, 5.5 and 5.6, which were counted at the standard price. The weekly value view still leaves out the fast-mode surcharge.
+- **OpenAI costs** — GPT-6.3 Astra, GPT-6.2 Astra and Sol, GPT-6.1 Terra, GPT-5.4 mini and nano, GPT-5.3 Codex, GPT-5.2 and GPT-5.1 have their own prices. Before, the Codex view showed no cost for them, so Codex totals can rise.
+- **Windows: refreshes blocked by a leftover lock folder** — an empty lock folder left by an interrupted exit is removed after two seconds, and a briefly busy lock folder no longer fails a refresh (adapted from upstream 2.6.1, [#159](https://github.com/jack21/ClaudeCodeUsage/issues/159)).
+
+### Security
+
+- **Packaging tools** — `minimatch` 11.0.10, `parse5` 8.1.1 and `semver` 7.8.6 fix five published vulnerabilities (two high). These tools only build the extension and are not part of it.
+
+### Upstream alignment
+
+Still aligned with `jack21/ClaudeCodeUsage` v2.5.1 (`a5bc41d`). Upstream 2.5.2 to 2.6.3 is not merged yet.
+
 ## [2.18.1] — 2026-11-15
 
 ### Fixed

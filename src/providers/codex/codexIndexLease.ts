@@ -15,6 +15,7 @@ import * as path from 'node:path';
 const DEFAULT_RETRY_DELAY_MS = 50;
 const DEFAULT_TIMEOUT_MS = 30_000;
 const DEFAULT_STALE_MS = 30 * 60_000;
+const EMPTY_DIR_STALE_MS = 2_000;
 
 interface CodexIndexLeaseOwner {
   pid: number;
@@ -24,6 +25,7 @@ interface CodexIndexLeaseOwner {
 
 interface CodexIndexLeaseObservation {
   legacyFile?: boolean;
+  emptyDir?: boolean;
   owner?: CodexIndexLeaseOwner;
   ownerFile?: string;
   stale: boolean;
@@ -111,7 +113,7 @@ async function delay(milliseconds: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-async function observeLease(
+export async function observeLease(
   lockPath: string,
   now: number,
   staleMs: number,
@@ -171,6 +173,15 @@ async function observeLease(
     throw error;
   }
 
+  // A lease is published by rename() with its owner file already inside, so an
+  // empty directory is only ever left behind by an interrupted release.
+  if (entries.length === 0) {
+    return {
+      emptyDir: true,
+      stale: now - lockInfo.mtimeMs >= Math.min(staleMs, EMPTY_DIR_STALE_MS),
+    };
+  }
+
   const candidates: Array<{
     owner: CodexIndexLeaseOwner;
     ownerFile: string;
@@ -209,11 +220,34 @@ async function observeLease(
   };
 }
 
-async function reapObservedLease(
+export async function reapObservedLease(
   lockPath: string,
   observed: CodexIndexLeaseObservation,
 ): Promise<boolean> {
-  if (!observed.stale || !observed.ownerFile) {
+  if (!observed.stale) {
+    return false;
+  }
+  if (observed.emptyDir) {
+    try {
+      // rmdir() refuses atomically if an owner appeared in the meantime.
+      await rmdir(lockPath);
+      return true;
+    } catch (error) {
+      if (isErrorCode(error, 'ENOENT')) {
+        return true;
+      }
+      if (
+        isErrorCode(error, 'ENOTEMPTY') ||
+        isErrorCode(error, 'EEXIST') ||
+        isErrorCode(error, 'EBUSY') ||
+        isErrorCode(error, 'EPERM')
+      ) {
+        return false;
+      }
+      throw error;
+    }
+  }
+  if (!observed.ownerFile) {
     return false;
   }
   try {
@@ -238,7 +272,9 @@ async function reapObservedLease(
     if (
       isErrorCode(error, 'ENOENT') ||
       isErrorCode(error, 'ENOTEMPTY') ||
-      isErrorCode(error, 'EEXIST')
+      isErrorCode(error, 'EEXIST') ||
+      isErrorCode(error, 'EBUSY') ||
+      isErrorCode(error, 'EPERM')
     ) {
       return true;
     }
@@ -270,6 +306,7 @@ export async function acquireCodexIndexLease(
   const isProcessAlive = options.isProcessAlive ?? processIsAlive;
   const startedAt = now();
   await mkdir(path.dirname(indexPath), { recursive: true });
+  let windowsPublishRetries = 0;
 
   while (true) {
     if (shouldCancel()) {
@@ -316,18 +353,27 @@ export async function acquireCodexIndexLease(
               throw error;
             }
           }
-          try {
-            await rmdir(lockPath);
-          } catch (error) {
-            if (
-              isErrorCode(error, 'ENOENT') ||
-              isErrorCode(error, 'ENOTEMPTY') ||
-              isErrorCode(error, 'EEXIST')
-            ) {
-              released = true;
-              return;
+          for (let attempt = 0; ; attempt += 1) {
+            try {
+              await rmdir(lockPath);
+              break;
+            } catch (error) {
+              if (
+                isErrorCode(error, 'ENOENT') ||
+                isErrorCode(error, 'ENOTEMPTY') ||
+                isErrorCode(error, 'EEXIST')
+              ) {
+                break;
+              }
+              if (!isErrorCode(error, 'EBUSY') && !isErrorCode(error, 'EPERM')) {
+                throw error;
+              }
+              // The next acquirer reclaims the empty directory.
+              if (attempt >= 2) {
+                break;
+              }
+              await delay(15);
             }
-            throw error;
           }
           released = true;
         },
@@ -344,6 +390,15 @@ export async function acquireCodexIndexLease(
         // The owner that made rename() fail can release before our follow-up
         // inspection. That is a normal retry, not an acquisition failure.
         if (isPublishConflict(error)) {
+          continue;
+        }
+        // Windows reports the same race as a permission error.
+        if (
+          process.platform === 'win32' && windowsPublishRetries < 5 &&
+          (isErrorCode(error, 'EPERM') || isErrorCode(error, 'EACCES'))
+        ) {
+          windowsPublishRetries += 1;
+          await sleep(retryDelayMs);
           continue;
         }
         throw error;
