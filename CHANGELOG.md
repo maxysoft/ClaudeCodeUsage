@@ -28,11 +28,18 @@ upstream merge: 2.6.3 / `0340693`). Format follows [Keep a Changelog](https://ke
 ### Fixed
 
 - **Claude index on disk** — the new saved index also keeps MCP server and tool names, and an index written by the upstream extension is not reused.
-- **Unreadable files** — one unreadable Codex `.jsonl.zst` no longer blocks reuse of another window's index or the first achievement update after a start. A failed quota history read is no longer remembered as an empty history.
+- **Unreadable files** — one unreadable Codex `.jsonl.zst` no longer blocks reuse of another window's index or the first achievement update after a start, and one unreadable Claude transcript no longer stops live achievements. A failed quota history read is no longer remembered as an empty history.
+- **Quota after a login change** — a logout or account switch made while VS Code was in the background now clears the old account's quota when you return.
+- **Refresh quota** — a manual refresh sends a request at once instead of waiting out the pause after earlier failures. After an HTTP 429 the 60-second pause stays.
+- **Quota on a full or read-only disk** — the quota is still loaded when the lock folder shared between windows cannot be created.
+- **This Week** fills as soon as the quota arrives, not at the next refresh.
+- **OpenRouter** — a different key starts a new credit history. Before, the difference between the two accounts was counted as one day's spend.
+- **Codex refresh stuck as "already running"** — a crashed index worker, or a virus scanner holding the lock file on Windows, could block refreshes in all windows for up to 30 minutes.
+- **Local data panel** — the list now includes the OpenRouter key and credit history.
 
 ### Security
 
-- **Settings of an opened folder** — on first start, a project's `.vscode/settings.json` could set the advice API URL or the `agy` program path for all projects. These settings are now taken over from your user settings only.
+- **Settings of an opened folder** — on first start, a project's `.vscode/settings.json` could set the advice API URL, the advice API format or the `agy` program path for all projects. These settings are now taken over from your user settings only.
 - **Custom `agy` path** — setting it from the dashboard asks in a VS Code dialog that shows the exact path.
 - **Antigravity model names** — free text in a log can no longer reach the saved index as a model name.
 

@@ -3539,6 +3539,12 @@ export class UsageWebviewProvider {
   }
 
   /** Receive quota utilisation (decoupled from local data; see extension.ts). */
+  /** Stores the week only; the `updateQuota` call that follows renders it. */
+  setWeek(data: UsageData | null, resetsAt: string | null): void {
+    this.weekData = data;
+    this.weekResetsAt = resetsAt;
+  }
+
   updateQuota(
     usageLimits: ClaudeApiUsageResponse | null,
     fiveHourBurn?: ClaudeFiveHourBurnEstimate | null,
@@ -4922,9 +4928,10 @@ export class UsageWebviewProvider {
     // An adopted checkpoint cannot supply the local witnesses for a missing
     // or still-migrating baseline. Keep the last accepted proof across later
     // display-only adoptions once the local pass has completed.
+    const settled = accepted && codexCoverageSettled({ ...accepted.coverage, period: accepted.periodCoverage });
     const handle = Object.freeze({ window: window ? Object.freeze(window) : undefined,
-      needsManifestVerification: !currentProof || !accepted.coverage.complete ||
-        !accepted.coverage.identity.complete || !accepted.periodCoverage.allTime.complete ||
+      needsManifestVerification: !currentProof || !settled?.complete ||
+        !accepted.coverage.identity.complete || !settled.allTime ||
         (accepted.outputHourProof?.backfillableFiles ?? 0) > 0 });
     this.codexAchievementObservation = { handle, before, beforeMoney:this.achievementMoneyFacts.codex, generation: state?.generation,
       sequence: state?.sequence, through, timeZone, guard };

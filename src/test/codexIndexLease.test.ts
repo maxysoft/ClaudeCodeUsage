@@ -23,12 +23,13 @@ import {
   acquireCodexIndexLease,
   observeLease,
   reapObservedLease,
+  releaseDeadWorkerLease,
 } from '../providers/codex/codexIndexLease';
 import { sweepOrphanedStorageArtifacts } from '../storageCleanup';
 
 async function writeLeaseOwner(
   lockPath: string,
-  owner: { pid: number; token: string; createdAt: number },
+  owner: { pid: number; token: string; createdAt: number; threadId?: number },
 ): Promise<void> {
   await mkdir(lockPath, { recursive: true });
   await writeFile(
@@ -464,3 +465,42 @@ test('storage cleanup reaps old empty coordination lock directories (#159)', asy
   }
 });
 
+test('release retries an owner file that a scanner holds for a moment', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ccu-codex-lease-unlink-'));
+  try {
+    const indexPath = path.join(root, 'index.json');
+    const lease = await acquireCodexIndexLease(indexPath);
+    const real = fsPromises.unlink;
+    let failures = 2;
+    const held = t.mock.method(require('node:fs/promises'), 'unlink', async (target: string) => {
+      if (failures-- > 0) throw Object.assign(new Error('held'), { code: 'EPERM' });
+      return real(target);
+    });
+    await lease.release();
+    assert.equal(held.mock.callCount(), 3);
+    held.mock.restore();
+    await assert.rejects(readdir(`${indexPath}.lock`), { code: 'ENOENT' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('only the lease of the dead worker thread of this process is reclaimed', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ccu-codex-lease-thread-'));
+  try {
+    const indexPath = path.join(root, 'index.json');
+    const lockPath = `${indexPath}.lock`;
+    await releaseDeadWorkerLease(indexPath, 7);
+    for (const owner of [{ pid: process.pid, threadId: 8 }, { pid: process.pid + 1, threadId: 7 }]) {
+      await writeLeaseOwner(lockPath, { ...owner, token: 'other', createdAt: 1 });
+      await releaseDeadWorkerLease(indexPath, 7);
+      assert.deepEqual(await readdir(lockPath), ['other']);
+      await rm(lockPath, { recursive: true });
+    }
+    await writeLeaseOwner(lockPath, { pid: process.pid, threadId: 7, token: 'dead', createdAt: 1 });
+    await releaseDeadWorkerLease(indexPath, 7);
+    await assert.rejects(readdir(lockPath), { code: 'ENOENT' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

@@ -67,6 +67,7 @@ function harness(enabled = true, tracking = true) {
   extension.cache = { records: [], usageLimits: raw(), usageLimitsLastUpdate: new Date(T) };
   extension.quotaFingerprintSalt = SALT;
   extension.claudeQuotaPaceSource = new ClaudeQuotaPaceSource();
+  extension.activeQuotaNetworks = new Map();
   extension.apiClient = Object.create(ClaudeApiClient.prototype);
   Object.defineProperty(extension.apiClient, 'lastQuotaIdentitySignal', {
     get: () => { signalReads++; return signal; },

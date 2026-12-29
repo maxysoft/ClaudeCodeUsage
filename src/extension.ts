@@ -568,7 +568,7 @@ const WHATS_NEW: ReleaseAnnouncementCatalog<LocalizedReleaseAnnouncement> = {
   '2.19.0': {
     version: '2.19.0',
     summary: () => I18n.t.releaseAnnouncement.v262Summary,
-    body: () => `${I18n.t.releaseAnnouncement.v262}\n${I18n.t.releaseAnnouncement.v260}`,
+    body: () => `${I18n.t.releaseAnnouncement.v262}\n${I18n.t.releaseAnnouncement.v261}\n${I18n.t.releaseAnnouncement.v260}`,
   },
 };
 
@@ -677,6 +677,7 @@ export class ClaudeCodeUsageExtension {
   };
 
   private openRouterHistory: OpenRouterObservation[] = [];
+  private openRouterKey: string | undefined;
 
   private outputChannel: vscode.OutputChannel;
   // Epoch ms of the last observed .jsonl change. It only tunes quota-cache TTL;
@@ -687,7 +688,7 @@ export class ClaudeCodeUsageExtension {
   // config change) stops instead of running concurrently with the new one.
   private refreshGen: number = 0;
   private quotaFetchInFlight:
-    { generation: number; pending: Promise<ClaudeApiUsageResponse | null> } | undefined;
+    { generation: number; force: boolean; pending: Promise<ClaudeApiUsageResponse | null> } | undefined;
   private claudeProfileGeneration: number = 0;
   private sharedQuotaChecked: { generation: number; observedAt: number } | undefined;
   private antigravityViewCache?: {
@@ -1861,6 +1862,9 @@ export class ClaudeCodeUsageExtension {
     const byokConfigured = this.settings.snapshot().some((item) =>
       item.key === 'advice.apiKey' && item.configured === true,
     );
+    const openRouterKeyStored = this.settings.snapshot().some((item) =>
+      item.key === 'openrouter.apiKey' && item.configured === true,
+    );
     const rows: LocalDataInventoryRow[] = [
       {
         id: 'R1',
@@ -1992,6 +1996,14 @@ export class ClaudeCodeUsageExtension {
           (achievementRecords?.records.length ?? 0) + (achievementRecords?.legacyRecords?.length ?? 0),
         oldestAt: null, newestAt: null,
         networkInteraction: achievementCopy.network, clearability: achievementCopy.clear,
+      },
+      {
+        id: 'P13',
+        ...copy.rows['P13'],
+        schema: 'host SecretStorage + balance readings',
+        ...this.globalStateAggregate([OPEN_ROUTER_HISTORY_STATE_KEY].filter((key) => stateKeys.includes(key))),
+        itemCount: this.openRouterHistory.length + (openRouterKeyStored ? 1 : 0),
+        ...finiteTimestampRange(this.openRouterHistory.map((item) => item.observedAt)),
       },
     ];
     return {
@@ -2779,7 +2791,10 @@ export class ClaudeCodeUsageExtension {
   private async refreshClaudeQuotaManually(): Promise<void> {
     if (this.disposed || this.localDataClearedRequiresReload) return;
     const config = this.getConfiguration();
-    const limits = await this.maybeFetchUsageLimits(config, { force: true });
+    const limits = await this.maybeFetchUsageLimits(config, { force: true }).catch((error: unknown) => {
+      this.outputChannel.appendLine(`quota-refresh: failed=${(error as Error)?.name ?? 'unknown'}`);
+      return this.cache.usageLimits;
+    });
     if (this.disposed || this.localDataClearedRequiresReload) return;
     const pace = this.getClaudeQuotaPaceSnapshot();
     const burn = this.getClaudeFiveHourBurn();
@@ -2787,6 +2802,7 @@ export class ClaudeCodeUsageExtension {
     this.statusBar.setClaudeQuotaMeta?.(burn, credStatus);
     this.statusBar.updateQuota(limits, pace);
     this.webviewProvider.setClaudeQuotaMeta?.(burn, credStatus);
+    this.publishWeekForNewReset();
     this.webviewProvider.updateQuota(limits);
     this.webviewProvider.updateQuotaPace?.(pace, this.cache.usageLimits ?? null);
     this.syncNativeUsageViews(this.getConfiguration(), true);
@@ -3691,7 +3707,7 @@ export class ClaudeCodeUsageExtension {
       if (!this.antigravityDashboardHydrated && (this.antigravityRefreshing || this.antigravityView)) this.antigravityStartupPending = true;
     }
     const codexSettled = config.enableAchievements === true && this.codexView
-      ? codexCoverageSettled(this.codexView.coverage) : undefined;
+      ? codexCoverageSettled({ ...this.codexView.coverage, period: this.codexView.periodCoverage }) : undefined;
     const codexReady = this.codexView && (config.enableAchievements !== true ||
       (!this.codexRefreshing && this.codexView.currentManifestVerified && codexSettled?.complete &&
        codexSettled.allTime));
@@ -5214,6 +5230,8 @@ export class ClaudeCodeUsageExtension {
     this.providerRefreshStates.claude = { failed: false };
     delete this.deliveredRefreshStates.claude;
     this.cache.usageLimits = null;
+    this.cache.usageLimitsLastUpdate = new Date(0);
+    this.cache.usageLimitsBackoffUntil = new Date(0);
     this.claudeWeeklyQuotaHistory = [];
     this.claudeFiveHourSamples = [];
     this.statusBar.updateUsageData(null, null);
@@ -5241,6 +5259,7 @@ export class ClaudeCodeUsageExtension {
     // Must run before the swap: it kills the old client's pending Keychain read.
     void this.cancelQuotaNetworks('profile-change');
     this.apiClient = nextClient;
+    this.lastCredentialsStatSignature = undefined;
     this.claudeProfileGeneration += 1;
     this.cache.usageLimits = null;
     this.cache.usageLimitsLastUpdate = new Date(0);
@@ -6082,6 +6101,7 @@ export class ClaudeCodeUsageExtension {
         return 'missing';
       }
     };
+    const previousSignature = this.lastCredentialsStatSignature;
     this.lastCredentialsStatSignature = readCredsStatSignature();
     try {
       const activeGeneration = this.credentialsWatcherGeneration;
@@ -6169,9 +6189,14 @@ export class ClaudeCodeUsageExtension {
       this.closeCredentialsWatcher('cancelled');
       this.scheduleWatcherRecovery('credentials', error);
     }
+    // A login or logout made while the watcher was stopped raises no event.
+    if (previousSignature !== undefined && previousSignature !== this.lastCredentialsStatSignature) {
+      this.handleCredentialsChange();
+    }
   }
 
   private handleCredentialsChange(): void {
+    void this.cancelQuotaNetworks('profile-change');
     // The cached quota and any failure backoff belong to the previous
     // token/account. Clear both so a successful re-login retries immediately.
     this.cache.usageLimits = null;
@@ -6208,6 +6233,8 @@ export class ClaudeCodeUsageExtension {
       const lease = this.credsDebounceTimerLease;
       this.credsDebounceTimer = undefined;
       this.credsDebounceTimerLease = undefined;
+      // The pending change is dropped here, so the next start must see it again.
+      this.lastCredentialsStatSignature = 'unhandled';
       if (lease?.active) {
         this.trackResourceStop(lease.stop(condition, () => clearTimeout(timer)));
       }
@@ -6530,7 +6557,11 @@ export class ClaudeCodeUsageExtension {
   private async refreshOpenRouterCredits(config: ExtensionConfig): Promise<void> {
     if (this.disposed || this.localDataClearedRequiresReload) return;
     const enabled = config.openRouterEnabled;
-    const apiKey = enabled ? (this.settings.get<string>('openrouter.apiKey') ?? '').trim() : '';
+    const storedKey = (this.settings.get<string>('openrouter.apiKey') ?? '').trim();
+    const previousKey = this.openRouterKey;
+    if (storedKey) this.openRouterKey = storedKey;
+    if (previousKey !== undefined && previousKey !== this.openRouterKey) await this.resetOpenRouterAccount();
+    const apiKey = enabled ? storedKey : '';
     if (!enabled || !apiKey) {
       this.cache.openRouterError = null;
       this.publishOpenRouterView(enabled, Boolean(apiKey));
@@ -6547,6 +6578,9 @@ export class ClaudeCodeUsageExtension {
     this.cache.openRouterLastUpdate = new Date(now);
     const result = await fetchOpenRouterCredits(apiKey);
     if (this.disposed || this.localDataClearedRequiresReload) return;
+    // The key or the feature can be gone by the time the answer arrives.
+    if (!this.settings.get<boolean>('openrouter.enabled') ||
+        (this.settings.get<string>('openrouter.apiKey') ?? '').trim() !== apiKey) return;
     if (!result.ok) {
       this.cache.openRouterError = result.error;
       this.cache.openRouterFailStreak += 1;
@@ -6572,6 +6606,19 @@ export class ClaudeCodeUsageExtension {
       await this.context.globalState.update(OPEN_ROUTER_HISTORY_STATE_KEY, next);
     }
     this.publishOpenRouterView(true, true);
+  }
+
+  /** Another key can be another account: its lifetime total must not be
+   * subtracted from the previous one's. */
+  private async resetOpenRouterAccount(): Promise<void> {
+    this.openRouterHistory = [];
+    this.cache.openRouterCredits = null;
+    this.cache.openRouterError = null;
+    this.cache.openRouterObservedAt = null;
+    this.cache.openRouterLastUpdate = new Date(0);
+    this.cache.openRouterBackoffUntil = new Date(0);
+    this.cache.openRouterFailStreak = 0;
+    await this.context.globalState.update(OPEN_ROUTER_HISTORY_STATE_KEY, undefined);
   }
 
   /** Existing successful quota only. OFF performs no source/clock/storage work.
@@ -6616,11 +6663,13 @@ export class ClaudeCodeUsageExtension {
       return this.cache.usageLimits;
     }
     const inFlight = this.quotaFetchInFlight;
-    if (inFlight && inFlight.generation === this.claudeProfileGeneration) return inFlight.pending;
+    if (inFlight && inFlight.generation === this.claudeProfileGeneration && (inFlight.force || !force)) {
+      return inFlight.pending;
+    }
     const pending = this.fetchUsageLimitsNow(now, ttl, force).finally(() => {
       if (this.quotaFetchInFlight?.pending === pending) this.quotaFetchInFlight = undefined;
     });
-    this.quotaFetchInFlight = { generation: this.claudeProfileGeneration, pending };
+    this.quotaFetchInFlight = { generation: this.claudeProfileGeneration, force, pending };
     return pending;
   }
 
@@ -6689,6 +6738,7 @@ export class ClaudeCodeUsageExtension {
       });
       return current() ? usage : this.cache.usageLimits;
     };
+    const backingOff = !force && now < this.cache.usageLimitsBackoffUntil.getTime();
     let shared: ClaudeApiUsageResponse | null = null;
     let fetched: ClaudeApiUsageResponse | null = null;
     let leaderCommitted = false;
@@ -6703,10 +6753,28 @@ export class ClaudeCodeUsageExtension {
         ? (await readFileFingerprint(quotaStoragePath))?.fingerprint
         : undefined;
       shared = force ? null : await this.adoptSharedQuota(ttl, controller.signal);
-      // While backing off after a 429, keep the cached value without refetching.
-      if (!shared && current() &&
-          now >= this.cache.usageLimitsBackoffUntil.getTime()) {
+      // While backing off, keep the cached value without refetching. A manual
+      // refresh skips this wait; the client still enforces its own 429 cool-down.
+      if (!shared && current() && !backingOff) {
         if (typeof quotaStoragePath === 'string' && quotaStoragePath.length > 0) {
+          let leaderStarted = false;
+          const runLeader = async (): Promise<ClaudeApiUsageResponse | null> => {
+            leaderStarted = true;
+            let leaderUsage: ClaudeApiUsageResponse | null = null;
+            try {
+              leaderUsage = await apiClient.fetchUsageLimits(controller.signal);
+            } finally {
+              // Settle network ownership before persisting to disk so a
+              // concurrent Clear All awaiting network cancellation never deadlocks.
+              await settleQuotaNetworkLease();
+            }
+            fetched = leaderUsage;
+            if (leaderUsage && current()) {
+              leaderCommittedResult = await commitFetchedQuota(leaderUsage);
+              leaderCommitted = true;
+            }
+            return leaderUsage;
+          };
           const coordinated = await this.getMultiWindowCoordinator().coordinateQuotaFetch({
             leaseTargetPath: `${quotaStoragePath}.coord`,
             authoritative: force,
@@ -6715,22 +6783,14 @@ export class ClaudeCodeUsageExtension {
               const fingerprint = (await readFileFingerprint(quotaStoragePath))?.fingerprint;
               return fingerprint === inspectedFingerprint ? null : this.adoptSharedQuota(ttl, controller.signal);
             },
-            runLeader: async () => {
-              let leaderUsage: ClaudeApiUsageResponse | null = null;
-              try {
-                leaderUsage = await apiClient.fetchUsageLimits(controller.signal);
-              } finally {
-                // Settle network ownership before persisting to disk so a
-                // concurrent Clear All awaiting network cancellation never deadlocks.
-                await settleQuotaNetworkLease();
-              }
-              fetched = leaderUsage;
-              if (leaderUsage && current()) {
-                leaderCommittedResult = await commitFetchedQuota(leaderUsage);
-                leaderCommitted = true;
-              }
-              return leaderUsage;
-            },
+            runLeader,
+          }).catch(async (error: unknown) => {
+            if (leaderStarted || error instanceof CodexIndexLeaseBusyError) throw error;
+            // An unwritable or full disk must not hide the quota.
+            const { code, name } = (error ?? {}) as { code?: unknown; name?: unknown };
+            this.outputChannel.appendLine(`quota-lease: failed=${String(code ?? name ?? 'unknown')}`);
+            if (current()) await runLeader();
+            return { role: 'leader', adopted: false, result: null } as const;
           });
           shared = coordinated.adopted ? coordinated.result : null;
           deferredToPeer = coordinated.role === 'follower';
@@ -6747,7 +6807,7 @@ export class ClaudeCodeUsageExtension {
     if (leaderCommitted) {
       return leaderCommittedResult;
     }
-    if (deferredToPeer || !current() || now < this.cache.usageLimitsBackoffUntil.getTime()) {
+    if (deferredToPeer || !current() || backingOff) {
       return this.cache.usageLimits;
     }
     if (fetched) {
@@ -6796,8 +6856,8 @@ export class ClaudeCodeUsageExtension {
       const signal = await apiClient.currentQuotaIdentitySignal(cancel);
       const sharedLabels = signal ? await this.quotaObservationRepository.loadScopeLabels() : [];
       if (!current()) return null;
-      this.sharedQuotaChecked = { generation: profileGeneration, observedAt: newest };
       if (!signal) return null;
+      this.sharedQuotaChecked = { generation: profileGeneration, observedAt: newest };
       const fingerprint = fingerprintForStableIdentity(this.quotaFingerprintSalt, 'claude', signal);
       const shared = latestClaudeQuotaUsage(
         store,
@@ -6944,6 +7004,15 @@ export class ClaudeCodeUsageExtension {
     return { data: value, resetsAt };
   }
 
+  /** The quota carries the weekly reset and often arrives after the usage
+   * numbers were published. `updateQuota` renders right after this. */
+  private publishWeekForNewReset(): void {
+    if (!this.claudeDashboardHydrated || this.cache.records.length === 0) return;
+    const published = this.weekMemo?.resetsAt ?? null;
+    const week = this.weekAggregate(this.cache.claudeIndex);
+    if (week.resetsAt !== published) this.webviewProvider.setWeek(week.data, week.resetsAt);
+  }
+
   /** Compare the complete, time-aware render contract, not token totals alone.
    * Keep only one snapshot; equivalent production polls reuse its references
    * without expiring accepted previews or rebuilding every hidden panel. */
@@ -7027,6 +7096,7 @@ export class ClaudeCodeUsageExtension {
         this.statusBar.setClaudeQuotaMeta?.(burn, credStatus);
         this.statusBar.updateQuota(limits, this.getClaudeQuotaPaceSnapshot());
         this.webviewProvider.setClaudeQuotaMeta?.(burn, credStatus);
+        this.publishWeekForNewReset();
         this.webviewProvider.updateQuota(limits);
         this.webviewProvider.updateQuotaPace?.(this.getClaudeQuotaPaceSnapshot(), this.cache.usageLimits ?? null);
         this.syncNativeUsageViews(this.getConfiguration());
@@ -7357,7 +7427,7 @@ export class ClaudeCodeUsageExtension {
               : {}),
           };
           this.outputChannel.appendLine(
-            `[${new Date().toLocaleTimeString(undefined, { hour12: false })}] claude worker: disk=${workerResult.matchedFromDisk}/${manifest.entries.size}, bodies=${workerResult.diagnostics.bodyReads}, saved=${workerResult.savedToDisk}`,
+            `[${new Date().toLocaleTimeString(undefined, { hour12: false })}] claude worker: disk=${workerResult.matchedFromDisk}/${manifest.entries.size}, bodies=${workerResult.diagnostics.bodyReads}, skipped=${workerResult.diagnostics.filesSkipped}, saved=${workerResult.savedToDisk}`,
           );
           return {
             result,

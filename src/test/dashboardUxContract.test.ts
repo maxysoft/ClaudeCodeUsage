@@ -458,6 +458,17 @@ test('unchanged Content attribution is cached without freezing dynamic advice or
   }
 });
 
+test('a UI-state sync does not change the OpenRouter page', () => {
+  const p = provider();
+  p.openRouterView = { enabled: true, keyConfigured: false, credits: null, error: null, observedAt: null,
+    observationCount: 0, daily: [], trackingSince: null };
+  p.currentProvider = 'openrouter';
+  const render = (): string => p.getWebviewContent();
+  const before = render();
+  p.uiStateMirror = { ...p.uiStateMirror, scroll: { openrouter: 120 } };
+  assert.equal(render(), before, 'equal HTML is what stops the next refresh from reloading the page');
+});
+
 test('Today attribution survives minute ticks but expires with its day, timezone, inputs and pricing', () => {
   const p = provider();
   p.panel = undefined;

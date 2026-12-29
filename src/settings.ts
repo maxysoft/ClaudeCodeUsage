@@ -1240,7 +1240,7 @@ export class SettingsStore {
     let explicit = this.context.globalState.get<unknown>(stateKey);
     if (explicit === undefined && !this.context.globalState.get<boolean>(MIGRATION_FLAG, false)) {
       const legacy = this.cfg().inspect<unknown>('advice.apiFormat');
-      const configured = legacy?.globalValue ?? legacy?.workspaceFolderValue ?? legacy?.workspaceValue;
+      const configured = legacy?.globalValue;
       if (isAdviceFormat(configured)) {
         // The generic settings migration is queued later. Preserve this
         // explicit choice now, without updating an unregistered config key.

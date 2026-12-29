@@ -11,6 +11,7 @@ import {
   unlink,
 } from 'node:fs/promises';
 import * as path from 'node:path';
+import { threadId } from 'node:worker_threads';
 import { sweepOrphanedStorageArtifacts } from '../../storageCleanup';
 
 const DEFAULT_RETRY_DELAY_MS = 50;
@@ -22,6 +23,7 @@ interface CodexIndexLeaseOwner {
   pid: number;
   token: string;
   createdAt: number;
+  threadId?: number;
 }
 
 interface CodexIndexLeaseObservation {
@@ -284,6 +286,16 @@ export async function reapObservedLease(
   return true;
 }
 
+/** A worker thread that died cannot release its lease, and its owner pid is
+ * this live process, so nobody would reclaim the lease before it expires. */
+export async function releaseDeadWorkerLease(indexPath: string, workerThreadId: number): Promise<void> {
+  const lockPath = `${indexPath}.lock`;
+  const observed = await observeLease(lockPath, 0, Number.MAX_SAFE_INTEGER, () => true);
+  if (observed?.owner?.pid === process.pid && observed.owner.threadId === workerThreadId) {
+    await reapObservedLease(lockPath, { ...observed, stale: true });
+  }
+}
+
 export async function acquireCodexIndexLease(
   indexPath: string,
   options: CodexIndexLeaseOptions = {},
@@ -319,6 +331,7 @@ export async function acquireCodexIndexLease(
       pid: process.pid,
       token: randomUUID(),
       createdAt: now(),
+      threadId,
     };
     const pendingPath = `${lockPath}.pending-${owner.token}`;
     const pendingOwnerPath = path.join(pendingPath, owner.token);
@@ -345,7 +358,7 @@ export async function acquireCodexIndexLease(
           if (released) {
             return;
           }
-          if (!ownerRemoved) {
+          for (let attempt = 0; !ownerRemoved; attempt += 1) {
             try {
               await unlink(path.join(lockPath, owner.token));
               ownerRemoved = true;
@@ -354,7 +367,11 @@ export async function acquireCodexIndexLease(
                 released = true;
                 return;
               }
-              throw error;
+              // A Windows scanner can hold the owner file for a moment.
+              if (attempt >= 5 || (!isErrorCode(error, 'EBUSY') && !isErrorCode(error, 'EPERM'))) {
+                throw error;
+              }
+              await delay(50);
             }
           }
           for (let attempt = 0; ; attempt += 1) {

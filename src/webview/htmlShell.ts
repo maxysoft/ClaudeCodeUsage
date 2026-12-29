@@ -84,7 +84,8 @@ function buildDashboardBootstrap(host: WebviewHost): Record<string, unknown> {
       host.setting('enableAchievements', true) &&
       host.setting('showAchievementNotices', true),
     achievementArtworkBaseUri: artworkBaseUri,
-    uiStateMirror: host.uiStateMirror ?? null,
+    // OpenRouter has no live patch: a changed mirror would reload its whole page.
+    uiStateMirror: host.currentProvider === 'openrouter' ? null : host.uiStateMirror ?? null,
     globalTimeRange: host.globalTimeRange,
     workspaceTab: host.workspaceTab,
     requestedActiveTab: host.requestedActiveTab ? host.currentTab : null,

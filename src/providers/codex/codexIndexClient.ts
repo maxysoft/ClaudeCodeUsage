@@ -4,6 +4,7 @@ import { Worker } from 'node:worker_threads';
 import { resolveWorkerScript } from '../../workerPath';
 
 import { CodexIndexProgress, CodexIndexV1 } from './codexIndex';
+import { releaseDeadWorkerLease } from './codexIndexLease';
 import { CodexAchievementUsageWindow, copyCodexUsageWindow, copyCodexUsageDelta } from './codexAchievementOrigin';
 import {
   CodexWorkerMessage,
@@ -13,6 +14,7 @@ import {
 } from './codexWorkerProtocol';
 
 export interface CodexWorkerLike {
+  readonly threadId?: number;
   postMessage(request: CodexWorkerRequest): void;
   on(
     event: 'message',
@@ -58,6 +60,9 @@ export class CodexIndexClient {
   private terminationFailure: unknown = null;
   private disposal: Promise<void> | null = null;
   private held: { key: string; index: CodexIndexV1 } | null = null;
+  /** Read while the worker lives: `threadId` is -1 after it exits. */
+  private workerThreadId: number | undefined;
+  private indexPath: string | undefined;
 
   constructor(private readonly workerFactory: CodexWorkerFactory = defaultWorkerFactory) {}
 
@@ -96,6 +101,7 @@ export class CodexIndexClient {
     }
 
     const worker = this.ensureWorker();
+    this.indexPath = input.indexPath;
     const requestId = `codex-index-${Date.now()}-${++requestSequence}`;
     let resolve!: (result: CodexWorkerResult) => void;
     let reject!: (error: CodexWorkerError) => void;
@@ -170,8 +176,7 @@ export class CodexIndexClient {
     const worker = this.worker;
     this.worker = null;
     const terminating = worker
-      ? Promise.resolve(worker.terminate())
-          .then(() => undefined)
+      ? this.stopWorker(worker)
           .catch((error: unknown) => {
             this.terminationFailure ??= error;
             throw error;
@@ -195,7 +200,16 @@ export class CodexIndexClient {
     worker.on('error', () => this.handleWorkerFailure(worker));
     worker.on('exit', () => this.handleWorkerFailure(worker));
     this.worker = worker;
+    this.workerThreadId = worker.threadId;
     return worker;
+  }
+
+  private async stopWorker(worker: CodexWorkerLike): Promise<void> {
+    const { indexPath, workerThreadId } = this;
+    await worker.terminate();
+    if (indexPath !== undefined && workerThreadId !== undefined) {
+      await releaseDeadWorkerLease(indexPath, workerThreadId).catch(() => undefined);
+    }
   }
 
   private handleMessage(message: CodexWorkerMessage): void {
@@ -244,7 +258,7 @@ export class CodexIndexClient {
     const worker = this.worker;
     this.worker = null;
     const termination = worker
-      ? Promise.resolve(worker.terminate()).then(() => undefined)
+      ? this.stopWorker(worker)
       : Promise.resolve();
     this.termination = termination;
     try {

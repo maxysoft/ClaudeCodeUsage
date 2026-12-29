@@ -1,6 +1,7 @@
 import type { ClaudeApiHeatmapDailyRow } from '../apiHeatmapDaily';
 import { dayKeyInZone, rollingDayKeysFromDayKey } from '../dateKeys';
 import type { AntigravityScopeView, AntigravityUsageView } from '../providers/antigravity/antigravityUsage';
+import { codexCoverageSettled } from '../providers/codex/codexIndex';
 import type { CodexUsageScopeView, CodexUsageView } from '../providers/codex/codexUsage';
 import type {
   AnnualAchievementBadge,
@@ -134,7 +135,7 @@ export function annualInput(host: AnnualSources, year: number): AnnualInput {
   }
 
   const rebuildStatus: { provider: 'claude' | 'codex' | 'antigravity'; scanned?: number; total?: number }[] = [];
-  if (host.availability.codex && (host.codexLoading || (host.codex && !host.codex.coverage.complete))) {
+  if (host.availability.codex && (host.codexLoading || (host.codex && !codexCoverageSettled(host.codex.coverage).complete))) {
     const scanned = host.codexProgress?.scannedFiles ?? host.codex?.coverage.indexedFiles;
     const total = host.codexProgress?.totalFiles ?? host.codex?.coverage.totalFiles;
     rebuildStatus.push({ provider: 'codex', ...(typeof scanned === 'number' && typeof total === 'number' && total > 0 ? { scanned, total } : {}) });

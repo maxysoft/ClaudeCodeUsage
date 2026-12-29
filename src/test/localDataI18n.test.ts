@@ -5,6 +5,7 @@ import * as path from 'node:path';
 
 import { LOCAL_DATA_COPY } from '../i18n';
 import { isLocalDataAction } from '../localDataControls';
+import { localDataUiCopy } from '../webview/sharingCopy';
 
 const LOCALES = ['en', 'de-DE', 'zh-TW', 'zh-CN', 'ja', 'ko', 'pt-BR', 'id', 'tr', 'fr'] as const;
 const NEUTRAL = new Set(['rows.P8.locationClass', 'fr.quotaPickDescription']);
@@ -30,6 +31,19 @@ test('local-data host copy has every key in all 10 locales and differs from Engl
       assert.ok(text.length > 0, `${locale} ${key} empty`);
       if (NEUTRAL.has(key) || NEUTRAL.has(`${locale}.${key}`)) continue;
       assert.notEqual(text, english.get(key), `${locale} ${key} is still English`);
+    }
+  }
+});
+
+test('local-data panel copy is translated in every locale', () => {
+  const english = new Map(leaves(localDataUiCopy('en')));
+  // Schema/Bytes/Items are spelled the same in some languages.
+  const loanwords = new Set(['schema', 'bytes', 'items']);
+  for (const locale of LOCALES.filter((item) => item !== 'en')) {
+    const localized = leaves(localDataUiCopy(locale));
+    assert.equal(localized.length, english.size, locale);
+    for (const [key, text] of localized) {
+      if (!loanwords.has(key)) assert.notEqual(text, english.get(key), `${locale} ${key} is still English`);
     }
   }
 });

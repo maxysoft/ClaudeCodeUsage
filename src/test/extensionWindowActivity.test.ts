@@ -4114,6 +4114,47 @@ test('credentials watcher counts unnamed events without exposing filenames', asy
   assert.equal(watcherClosed, 1);
 });
 
+test('a login change made while the credentials watcher is stopped is handled on the next start', async () => {
+  const extension = bareExtension();
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ccu-credentials-unfocused-'));
+  const credentials = path.join(profile, '.credentials.json');
+  const originalWatch = fs.watch;
+  let listener!: (eventType: string, filename: string | null) => void;
+  let handled = 0;
+  extension.windowActivity = new WindowActivityGate(true);
+  extension.getConfiguration = () => ({ usageLimitTracking: true });
+  extension.apiClient = { getCredentialsPath: () => credentials };
+  extension.handleCredentialsChange = () => { handled += 1; };
+  (fs as any).watch = (_directory: string, callback: typeof listener) => {
+    listener = callback;
+    const watcher = { close: () => undefined, on: () => watcher };
+    return watcher;
+  };
+  try {
+    fs.writeFileSync(credentials, 'first login');
+    extension.startCredentialsWatching();
+    extension.stopCredentialsWatching('window-blur');
+    extension.startCredentialsWatching();
+    assert.equal(handled, 0, 'an unchanged file is not a new login');
+
+    extension.stopCredentialsWatching('window-blur');
+    fs.rmSync(credentials);
+    extension.startCredentialsWatching();
+    assert.equal(handled, 1, 'a logout in an external terminal');
+
+    fs.writeFileSync(credentials, 'second login');
+    listener('change', '.credentials.json');
+    extension.stopCredentialsWatching('window-blur');
+    extension.startCredentialsWatching();
+    assert.equal(handled, 2, 'a change whose debounce the blur cancelled');
+  } finally {
+    extension.stopCredentialsWatching();
+    await extension.drainResourceStops();
+    (fs as any).watch = originalWatch;
+    fs.rmSync(profile, { recursive: true, force: true });
+  }
+});
+
 test('credentials watcher errors reuse bounded recovery and cannot rearm after disposal', async () => {
   const extension = bareExtension();
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'ccu-credentials-watch-error-'));
@@ -5034,6 +5075,7 @@ test('a same-path credential rotation cannot persist the stale in-flight quota r
   extension.statusBar = {updateQuota: (...args: unknown[]) => quotaUpdates.push(args)};
   let releaseRequest: ((value: unknown) => void) | undefined;
   const client = {
+    cancelCredentialRead: () => undefined,
     getCredentialsPath: () => '/private/profile/.credentials.json',
     getLastQuotaIdentitySignal: () => 'stale-continuity-signal',
     fetchUsageLimits: () => new Promise((resolve) => {
@@ -5127,6 +5169,164 @@ test('concurrent quota callers share one in-flight fetch until it settles', asyn
   extension.apiClient = { fetchUsageLimits: async () => { fetches += 1; return null; } };
   assert.equal(await extension.maybeFetchUsageLimits({ usageLimitTracking: true }), limits);
   assert.equal(fetches, 3, 'a settled or failed fetch never blocks the next one');
+});
+
+test('a manual quota refresh skips the backoff and does not join an automatic request', async () => {
+  const extension = bareExtension();
+  const pending: Array<(value: unknown) => void> = [];
+  extension.apiClient = {
+    fetchUsageLimits: () => new Promise((resolve) => { pending.push(resolve); }),
+  };
+  extension.claudeProfileGeneration = 0;
+  extension.cache = {
+    usageLimits: null,
+    usageLimitsLastUpdate: new Date(0),
+    usageLimitsBackoffUntil: new Date(0),
+    usageLimitsFailStreak: 0,
+  };
+  extension.isActive = () => false;
+  extension.recordClaudeQuotaObservation = async () => undefined;
+  extension.adoptSharedQuota = async () => null;
+  const config = { usageLimitTracking: true };
+  const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+  const automatic = extension.maybeFetchUsageLimits(config);
+  await settle();
+  const manual = extension.maybeFetchUsageLimits(config, { force: true });
+  const secondManual = extension.maybeFetchUsageLimits(config, { force: true });
+  await settle();
+  assert.equal(pending.length, 2, 'manual requests share one of their own');
+  const limits = { five_hour: { utilization: 10, resets_at: null } };
+  pending.forEach((resolve) => resolve(limits));
+  assert.deepEqual(await Promise.all([automatic, manual, secondManual]), [limits, limits, limits]);
+
+  extension.cache.usageLimits = null;
+  extension.cache.usageLimitsBackoffUntil = new Date(Date.now() + 3_600_000);
+  assert.equal(await extension.maybeFetchUsageLimits(config), null);
+  assert.equal(pending.length, 2, 'an automatic request waits');
+  const forced = extension.maybeFetchUsageLimits(config, { force: true });
+  await settle();
+  assert.equal(pending.length, 3);
+  pending[2](limits);
+  assert.equal(await forced, limits);
+});
+
+test('the quota is still fetched when the shared lease cannot be created', async () => {
+  const extension = bareExtension();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ccu-quota-lease-'));
+  const lines: string[] = [];
+  const limits = { five_hour: { utilization: 10, resets_at: null } };
+  let fetches = 0;
+  // A file where the storage directory should be fails for root as well.
+  fs.writeFileSync(path.join(root, 'storage'), '');
+  extension.quotaObservationRepository = { storagePath: path.join(root, 'storage', 'quota.json') };
+  extension.outputChannel = { appendLine: (line: string) => lines.push(line) };
+  extension.apiClient = { fetchUsageLimits: async () => { fetches += 1; return limits; } };
+  extension.claudeProfileGeneration = 0;
+  extension.cache = {
+    usageLimits: null,
+    usageLimitsLastUpdate: new Date(0),
+    usageLimitsBackoffUntil: new Date(0),
+    usageLimitsFailStreak: 0,
+  };
+  extension.isActive = () => false;
+  extension.recordClaudeQuotaObservation = async () => undefined;
+  extension.adoptSharedQuota = async () => null;
+  try {
+    assert.equal(await extension.maybeFetchUsageLimits({ usageLimitTracking: true }), limits);
+    assert.equal(fetches, 1);
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /^quota-lease: failed=E[A-Z]+$/, 'the code only, never a path');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a failed manual quota refresh keeps the cached value', async () => {
+  const extension = bareExtension();
+  const limits = { five_hour: { utilization: 10, resets_at: null } };
+  const shown: unknown[] = [];
+  extension.cache = { usageLimits: limits, records: [] };
+  extension.getConfiguration = () => ({});
+  extension.maybeFetchUsageLimits = async () => { throw new Error('Another refresh is already running'); };
+  extension.getClaudeQuotaPaceSnapshot = () => null;
+  extension.getClaudeFiveHourBurn = () => null;
+  extension.getClaudeCredentialStatus = () => null;
+  extension.syncNativeUsageViews = () => undefined;
+  extension.statusBar = { updateQuota: (value: unknown) => shown.push(value) };
+  extension.webviewProvider = { updateQuota: (value: unknown) => shown.push(value) };
+  await extension.refreshClaudeQuotaManually();
+  assert.deepEqual(shown, [limits, limits]);
+});
+
+test('a quota that arrives after the usage numbers fills This Week once', () => {
+  const extension = bareExtension();
+  const published: unknown[] = [];
+  const resetsAt = '2030-03-14T12:00:00.000Z';
+  extension.claudeDashboardHydrated = true;
+  extension.weekMemo = null;
+  extension.cache = { usageLimits: null, records: [{}], claudeIndex: createClaudeUsageIndex() };
+  extension.webviewProvider = { setWeek: (_data: unknown, value: unknown) => published.push(value) };
+  extension.publishWeekForNewReset();
+  assert.deepEqual(published, []);
+  extension.cache.usageLimits = { five_hour: null, seven_day: { utilization: 10, resets_at: resetsAt } };
+  extension.publishWeekForNewReset();
+  extension.publishWeekForNewReset();
+  assert.deepEqual(published, [resetsAt]);
+});
+
+test('another OpenRouter key never continues the previous account history', async () => {
+  const extension = bareExtension();
+  let key = 'fixture-first-key';
+  const saved: unknown[][] = [];
+  const reading = { observedAt: 1, totalCredits: 10, totalUsage: 5 };
+  extension.settings = { get: () => key };
+  extension.context = { globalState: { update: async (...args: unknown[]) => { saved.push(args); } } };
+  extension.publishOpenRouterView = () => undefined;
+  extension.openRouterHistory = [reading];
+  extension.cache = { openRouterCredits: { totalCredits: 10, totalUsage: 5 }, openRouterFailStreak: 3 };
+  const refresh = (): Promise<void> => extension.refreshOpenRouterCredits({ openRouterEnabled: false });
+
+  await refresh();
+  key = '';
+  await refresh();
+  key = 'fixture-first-key';
+  await refresh();
+  assert.deepEqual(extension.openRouterHistory, [reading], 'the same key keeps its history');
+  assert.equal(saved.length, 0);
+  key = 'fixture-second-key';
+  await refresh();
+  assert.deepEqual(extension.openRouterHistory, []);
+  assert.equal(extension.cache.openRouterCredits, null);
+  assert.equal(extension.cache.openRouterFailStreak, 0);
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0][1], undefined);
+  assert.doesNotMatch(JSON.stringify(saved), /fixture-/);
+});
+
+test('an OpenRouter answer that arrives after its key was removed is dropped', async (t) => {
+  const extension = bareExtension();
+  const settings: Record<string, unknown> = { 'openrouter.enabled': true, 'openrouter.apiKey': 'fixture-key' };
+  extension.settings = { get: (key: string) => settings[key] };
+  extension.publishOpenRouterView = () => undefined;
+  let answer!: () => void;
+  t.mock.method(globalThis, 'fetch', () => new Promise((resolve) => {
+    answer = () => resolve(new Response(JSON.stringify({ data: { total_credits: 10, total_usage: 4 } })));
+  }));
+  const run = async (whilePending: () => void): Promise<number> => {
+    extension.openRouterHistory = [];
+    extension.cache = { openRouterBackoffUntil: new Date(0), openRouterLastUpdate: new Date(0) };
+    const pending = extension.refreshOpenRouterCredits({ openRouterEnabled: true });
+    await new Promise((resolve) => setImmediate(resolve));
+    whilePending();
+    answer();
+    await pending;
+    return extension.openRouterHistory.length;
+  };
+  assert.equal(await run(() => undefined), 1);
+  assert.equal(await run(() => { settings['openrouter.enabled'] = false; }), 0);
+  settings['openrouter.enabled'] = true;
+  assert.equal(await run(() => { settings['openrouter.apiKey'] = ''; }), 0);
 });
 
 test('panel settings reload only for source-affecting keys', () => {

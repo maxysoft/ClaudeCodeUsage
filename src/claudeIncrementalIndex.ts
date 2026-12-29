@@ -4276,7 +4276,7 @@ async function updateFromManifest(
   }
   next.manifest = skipped.size === 0 ? manifest : {
     ...manifest,
-    entries: new Map(readableEntries.map((entry) => [entry.path, entry])),
+    entries: new Map([...manifest.entries].filter(([entryPath]) => !skipped.has(entryPath))),
   };
   next.analyzeContent = analyzeContent;
   next.windowDays = windowDays;

@@ -3369,6 +3369,7 @@ test('an unreadable transcript is skipped and counted without blocking the commi
     assert.equal(cold.diagnostics.filesFailed, 0);
     assert.equal(cold.diagnostics.filesSkipped, 1);
     assert.deepEqual(cold.records.flatMap((record) => record.message.id ? [record.message.id] : []), ['message-first']);
+    assert.equal(cold.index.manifest?.entries.size, cold.index.files.size, 'live usage proof needs equal sizes');
     await appendFile(first, `${usageLine('first-tail', 5, 1)}\n`, 'utf8');
     warm = await updateClaudeUsageIndex(cold.index, root, { analyzeContent: true });
     assert.equal(warm.diagnostics.filesFailed, 0);

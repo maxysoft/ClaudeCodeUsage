@@ -655,10 +655,8 @@ function ccuApplyDashboardDataPatch(message) {
           }
         });
       }
-      if (
-        patchTab === 'overview' ||
-        Object.keys(message.claudeLast30HoursByDay).length > 0
-      ) {
+      // An overview patch without hours must keep the ones This Week still uses.
+      if (Object.keys(message.claudeLast30HoursByDay).length > 0) {
         __claudeLast30HoursByDay = message.claudeLast30HoursByDay;
       }
     } else {

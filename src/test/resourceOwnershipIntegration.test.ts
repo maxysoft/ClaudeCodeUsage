@@ -53,7 +53,7 @@ test('Codex worker stays alive only after a successful result and stops after an
     'utf8',
   );
   assert.match(source, /terminateSettledWorker/);
-  assert.match(source, /Promise\.resolve\(worker\.terminate\(\)\)/);
+  assert.match(source, /await worker\.terminate\(\)/);
   assert.match(source, /await termination/);
   assert.match(source, /message\.type === 'result'[\s\S]*active\.resolve[\s\S]*terminateSettledWorker\(\)[\s\S]*active\.reject/);
 });

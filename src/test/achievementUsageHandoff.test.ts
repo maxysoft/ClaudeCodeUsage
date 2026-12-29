@@ -192,6 +192,23 @@ test('settled terminal Codex files keep known processed volume only as a lower b
   });
 });
 
+test('one settled unreadable Codex file does not force a full verification on every refresh', async () => {
+  await owner(async host => {
+    await accept(host, 600_000_000);
+    const { coverage, periodCoverage, outputHourProof } = host.acceptedCodexAchievement.view;
+    outputHourProof.backfillableFiles = 0;
+    const needs = async (): Promise<boolean> =>
+      (await host.beginCodexAchievementObservation(() => true)).needsManifestVerification;
+    const range = { complete: false, migratedFiles: 1, totalFiles: 2 };
+    Object.assign(coverage, { complete: false, indexedFiles: 1, totalFiles: 2, terminalFiles: 1,
+      identity: { complete: true } });
+    periodCoverage.allTime = range;
+    assert.equal(await needs(), false);
+    coverage.terminalFiles = 0;
+    assert.equal(await needs(), true, 'a file that is still pending does');
+  });
+});
+
 test('disabled/source-absent Codex cannot remain authoritative through accepted non-rendering references', async () => {
   await owner(async host => {
     await accept(host, 6_600_000_000);

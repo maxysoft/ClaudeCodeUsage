@@ -108,8 +108,15 @@ test('host inventory exposes only value-free location classes and random quota s
     }],
   };
   extension.settings = {
-    snapshot: () => [{ key: 'advice.apiKey', configured: true, value: '' }],
+    snapshot: () => [
+      { key: 'advice.apiKey', configured: true, value: '' },
+      { key: 'openrouter.apiKey', configured: true, value: '' },
+    ],
   };
+  extension.openRouterHistory = [
+    { observedAt: 1_000, totalCredits: 10, totalUsage: 1 },
+    { observedAt: 2_000, totalCredits: 10, totalUsage: 2 },
+  ];
   extension.webviewProvider = {
     adviceLocalDataInventorySummary: () => ({
       approximateBytes: 80,
@@ -127,8 +134,11 @@ test('host inventory exposes only value-free location classes and random quota s
   const serialized = JSON.stringify(inventory);
   assert.equal(inventory.schemaVersion, 1);
   assert.deepEqual(inventory.rows.map((row: any) => row.id), [
-    'R1', 'R2', 'R3', 'P1', 'P1b', 'P1c', 'P2', 'P3-P4', 'P5', 'P6', 'P7', 'P8', 'P9', 'P10', 'P11', 'P12',
+    'R1', 'R2', 'R3', 'P1', 'P1b', 'P1c', 'P2', 'P3-P4', 'P5', 'P6', 'P7', 'P8', 'P9', 'P10', 'P11', 'P12', 'P13',
   ]);
+  const openRouterRow = inventory.rows.find((row: any) => row.id === 'P13');
+  assert.equal(openRouterRow?.itemCount, 3, 'the stored key plus two balance readings');
+  assert.equal(openRouterRow?.newestAt, 2_000);
   assert.doesNotMatch(serialized, /Users\/private|private-owner|private-repo/);
   assert.doesNotMatch(serialized, /fingerprint-private-canary|window-private-canary|machine-salt-canary/);
   assert.doesNotMatch(serialized, new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));

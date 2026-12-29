@@ -99,7 +99,7 @@ for (const [previous, version, summary, details] of [
   ['2.5.2', '2.6.0', 'v260Summary', ['v260']],
   ['2.6.0', '2.6.1', 'v261Summary', ['v261']],
   ['2.6.1', '2.6.2', 'v262Summary', ['v262']],
-  ['2.18.2', '2.19.0', 'v262Summary', ['v262', 'v260']],
+  ['2.18.2', '2.19.0', 'v262Summary', ['v262', 'v261', 'v260']],
 ] as const) {
   test(`${version} upgrade opens its own details and manual preview uses the latest release`, async () => {
     const { extension, state, opened } = harness(new Map([['ccu.lastSeenVersion', previous]]), version);

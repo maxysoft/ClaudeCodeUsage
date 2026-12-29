@@ -354,6 +354,37 @@ test('a worker exit without an error event fails the active refresh and the next
   await thirdOutcome;
 });
 
+test('a worker that dies or is disposed while it holds the index lease does not leave it behind', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'ccu-codex-dead-worker-'));
+  try {
+    const indexPath = path.join(root, 'index.json');
+    const lockPath = `${indexPath}.lock`;
+    const worker = Object.assign(new FakeWorker(), { threadId: 41 as number });
+    const second = Object.assign(new FakeWorker(), { threadId: 42 });
+    const workers = [worker, second];
+    const hold = async (threadId: number): Promise<void> => {
+      await mkdir(lockPath);
+      await writeFile(path.join(lockPath, 'owner'),
+        JSON.stringify({ pid: process.pid, token: 'owner', createdAt: Date.now(), threadId }));
+    };
+    const client = new CodexIndexClient(() => workers.shift()!);
+    const crashed = client.refresh({ ...request, indexPath });
+    await hold(41);
+    worker.threadId = -1;
+    worker.emit('exit', 1);
+    await assert.rejects(crashed, { code: 'worker-failed' });
+    await assert.rejects(readdir(lockPath), { code: 'ENOENT' });
+
+    const disposed = assert.rejects(client.refresh({ ...request, indexPath }), { code: 'disposed' });
+    await hold(42);
+    await client.dispose();
+    await disposed;
+    await assert.rejects(readdir(lockPath), { code: 'ENOENT' });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('settled terminal compression failures do not keep the worker in expedited backfill', async () => {
   const budgets: Array<{ maxFilePasses: number; maxBytes: number }> = [];
   let pools = 0;
