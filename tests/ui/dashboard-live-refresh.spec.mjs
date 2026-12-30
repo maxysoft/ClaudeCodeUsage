@@ -105,6 +105,56 @@ test('a queued active-panel refresh preserves a newly hydrated tab and its focus
   await expect(sessions).toBeVisible();
 });
 
+test('a refresh restores a replaced control but never takes the focus back from the user', async ({ page }) => {
+  await openCodex(page);
+  await pauseRefreshClock(page);
+  const patchOverview = (revision, moveTo) => page.evaluate(({ revision, moveTo }) => {
+    const overview = document.getElementById('overview');
+    window.dispatchEvent(new MessageEvent('message', { data: {
+      command: 'dashboardDataPatch', mode: 'active-panel', provider: 'codex', tab: 'overview',
+      panelId: 'overview', revision, html: overview.innerHTML, claudeLast30HoursByDay: {},
+    } }));
+    if (moveTo) document.getElementById(moveTo).focus();
+  }, { revision, moveTo });
+
+  await page.locator('#tab-overview').focus();
+  await patchOverview(1, 'tab-sessions');
+  await page.clock.runFor(64);
+  await expect(page.locator('#tab-sessions')).toBeFocused();
+
+  const control = page.locator('#overview button:visible').first();
+  await control.focus();
+  await patchOverview(2);
+  await expect(control).not.toBeFocused();
+  await page.clock.runFor(64);
+  await expect(control).toBeFocused();
+});
+
+test('overlapping refreshes restore the control the user focused last', async ({ page }) => {
+  await openCodex(page);
+  await pauseRefreshClock(page);
+  const last = await page.evaluate(() => {
+    const buttons = () => [...document.querySelectorAll('#overview button')];
+    const focusable = buttons().map((button, index) => {
+      button.focus();
+      return document.activeElement === button ? index : -1;
+    }).filter((index) => index >= 0);
+    focusable.slice(0, 2).forEach((index, position) => {
+      const control = buttons()[index];
+      control.focus();
+      window.dispatchEvent(new MessageEvent('message', { data: {
+        command: 'dashboardDataPatch', mode: 'active-panel', provider: 'codex', tab: 'overview',
+        panelId: 'overview', revision: position + 1, html: document.getElementById('overview').innerHTML,
+        claudeLast30HoursByDay: {},
+      } }));
+      if (control.isConnected) throw new Error('refresh ' + (position + 1) + ' was not applied');
+    });
+    return focusable[1];
+  });
+  await page.clock.runFor(64);
+  await expect(page.locator('#overview button').nth(last)).toBeFocused();
+});
+
 test('continued Codex scrolling coalesces updates but cannot starve the latest patch', async ({ page }) => {
   await openCodex(page, { height: 420 });
   await pauseRefreshClock(page);

@@ -453,12 +453,15 @@ function ccuResolveRefreshFocus(descriptor, panel) {
       (target.matches && target.matches(':disabled'))) { return null; }
   return target;
 }
+var __ccuRefreshRefocused = null;
 function ccuRestoreRefreshPosition(context, panel, isHydration) {
   if (isHydration) {
     if (typeof restoreScrollPosition === 'function') restoreScrollPosition();
     else __ccuUiReady = true;
     return;
   }
+  var activeAfterPatch = document.activeElement;
+  __ccuRefreshRefocused = null;
   requestAnimationFrame(function() {
     requestAnimationFrame(function() {
       var anchor = context.anchor
@@ -480,8 +483,12 @@ function ccuRestoreRefreshPosition(context, panel, isHydration) {
       ccuRestoreLocalScrollPositions(context.localScrollPositions, panel);
       var focused = ccuResolveRefreshFocus(context.focus, panel) ||
         (fallback ? ccuResolveRefreshFocus(fallback.descriptor, panel) : null);
-      if (focused && typeof focused.focus === 'function') {
+      // The user can move the focus while these frames are pending.
+      var active = document.activeElement;
+      var moved = active && active !== activeAfterPatch && active !== __ccuRefreshRefocused && active !== document.body;
+      if (!moved && focused && typeof focused.focus === 'function') {
         try { focused.focus({ preventScroll: true }); } catch (e) { focused.focus(); }
+        __ccuRefreshRefocused = focused;
       }
       ccuRestoreLocalScrollPositions(context.localScrollPositions, panel);
       if (anchor) {
