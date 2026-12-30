@@ -1,6 +1,6 @@
 # Audit record: ClaudeCodeUsage fork
 
-Repo `maxysoft/ClaudeCodeUsage`. Current version v2.19.2. Rounds: 2026-10-04, 2026-10-18, 2026-10-20, 2026-11-01, 2026-11-14, 2026-11-15, 2026-12-29 (four rounds: 2.18.2 patch, upstream v2.6.3 merge, 2.19.1 fixes, 2.19.2 fixes). This file replaces every earlier `.audit/` working file.
+Repo `maxysoft/ClaudeCodeUsage`. Current version v2.19.3. Rounds: 2026-10-04, 2026-10-18, 2026-10-20, 2026-11-01, 2026-11-14, 2026-11-15, 2026-12-29 (four rounds: 2.18.2 patch, upstream v2.6.3 merge, 2.19.1 fixes, 2.19.2 fixes), 2026-12-30 (2.19.3 fix). This file replaces every earlier `.audit/` working file.
 
 ## Header
 
@@ -16,10 +16,11 @@ Repo `maxysoft/ClaudeCodeUsage`. Current version v2.19.2. Rounds: 2026-10-04, 20
 | 2026-12-29 | Merge of upstream v2.6.3 (`0340693`), release 2.19.0; 5 builders by area, Opus + Fable readers (data, host, webview), Fable only for codex, Jev 2 calls, Astra 1 call | `7f43f43` (v2.18.2) | `0467529` (merge), `86f8596` (review fixes), `6a3b533` (test fixture) |
 | 2026-12-29 | 2.19.1: open items `1229-17` (Haiku part), `1018-B17`, `1018-merge-S1`, `1018-merge-S2`; one Fable reader, 12 mutation proofs, Jev 2 calls, no Astra call | `1f8d645` (v2.19.0) | `7e80cf1`, `1764a7c`, `8dc38b5`, `4515d3c`, `a41b9a9` |
 | 2026-12-29 | 2.19.2: open items `1115-5` and `1229-17`; Opus + Fable readers, 10 mutation proofs, Jev 1 call (9 findings), Astra 2 calls | `a34e757` (v2.19.1) | `103ee08`, `cf75a03`, `a15f0ab` |
+| 2026-12-30 | 2.19.3: keyboard focus race in the dashboard refresh, found by the GitHub test run of 2.19.2; one Fable reader, 2 mutation proofs, Jev 1 call, no Astra call | `982f9db` (v2.19.2) | `3383683`, `f6af07d` |
 
 Process: each unit read by an Opus and a Fable reader (some slots denied by the auto-mode classifier), arbitration by a fresh Opus agent, TypeSafe (Jev) for severity and fix-now, Astra for security-sensitive hunks, main verified every finding in code. 2026-11-15: four builders in worktrees (Opus: markdown, webview security, quota; Sonnet: dead code), one Sonnet risk hunt, Opus + Fable readers on markdown, webview and quota, Fable only on the dead-code deletion, Jev for 12 findings plus the version choice, Astra twice (round 1 and fix-round final look). Maintainer decision on issue 3: keep API-key entry in the dashboard, with an extension-side modal on advice.apiUrl host change and on secret delete/replace. Machine checks (tsc, node suite in Docker, osv-scanner) ran first. Outcomes below follow the 2026-11-14 status check (`open-items.md`) and its triage.
 
-Ids are prefixed by round (`2026-12-29/` is the upstream v2.6.3 merge round, `1229-` the 2.18.2 patch, `2191-` the 2.19.1 fixes, `2192-` the 2.19.2 fixes). Round-1 findings of the fix-branch review are `1018-R*` (Jev's F1-F13 numbering cannot be mapped one-to-one from the files, so they are keyed by location). `1018-A*` and `1018-B*` come from ledgers A and B. Raised-by codes in `1018-A*`/`1018-B*`: CD claude-data-opus, CX codex-fable, WV webview-a-fable, AO/AF achievements opus/fable, HO/HF host opus/fable, AdO/AdF advice opus/fable (verbatim from the ledgers; `BOTH` means both readers of the unit). Severity is the final one after arbiter and Jev; Fable-vs-Opus differences are noted in the column.
+Ids are prefixed by round (`2026-12-29/` is the upstream v2.6.3 merge round, `1229-` the 2.18.2 patch, `2191-` the 2.19.1 fixes, `2192-` the 2.19.2 fixes, `2193-` the 2.19.3 fix). Round-1 findings of the fix-branch review are `1018-R*` (Jev's F1-F13 numbering cannot be mapped one-to-one from the files, so they are keyed by location). `1018-A*` and `1018-B*` come from ledgers A and B. Raised-by codes in `1018-A*`/`1018-B*`: CD claude-data-opus, CX codex-fable, WV webview-a-fable, AO/AF achievements opus/fable, HO/HF host opus/fable, AdO/AdF advice opus/fable (verbatim from the ledgers; `BOTH` means both readers of the unit). Severity is the final one after arbiter and Jev; Fable-vs-Opus differences are noted in the column.
 
 ### Outcome counts
 
@@ -35,7 +36,8 @@ Ids are prefixed by round (`2026-12-29/` is the upstream v2.6.3 merge round, `12
 | 2026-12-29 merge | 24 | 6 | 3 | 2 | 35 |
 | 2.19.1 | 2 | 1 | 1 | 0 | 4 |
 | 2.19.2 | 3 | 2 | 4 | 1 | 10 |
-| all | 169 | 106 | 15 | 6 | 296 |
+| 2.19.3 | 2 | 0 | 0 | 0 | 2 |
+| all | 171 | 106 | 15 | 6 | 298 |
 
 The 1018 count is 175: 153 ledger ids (7 HIGH, 39 MEDIUM, 107 LOW), 4 merge rows, 15 round-1 review rows and 3 builder open notes (`1018-N*`, not reader findings). The 1101 row counts the 2026-11-01 review (7) and the v2.5.1 merge review (6). The 1114 and 1115 rows count the 2026-11-14 audit (8) and the 2026-11-15 round (14). On 2026-11-15 the 12 issues of 2026-11-14 flipped 14 existing rows to fixed: all 8 `1114-*`, plus `1018-B26`, `1018-B31`, `1018-B55`, `1101-merge-F3`, `1101-merge-F4`, `1101-merge-F5` (issue 8 matches both `1114-L1` and `1018-B55`; issue 9 matches `1114-L2` and `1101-merge-F4`). No issue lacked a row.
 
@@ -341,10 +343,12 @@ Outcome is one of fixed, deferred, rejected-noise, won't fix. Gone (code deleted
 | 2192-8 | src/extension.ts credentials watcher | noise | Astra (HIGH) | rejected-noise | 800 ms debounce, same as before, on the user's own screen; the file read adds milliseconds |
 | 2192-9 | src/extension.ts existsSync before the read | noise (real 0.13) | Astra, Fable | rejected-noise | a file deleted in between falls back to the Keychain login that is really in use |
 | 2192-10 | src/claudeApiClient.ts identity encoding | noise | Astra | rejected-noise | a refresh token never has the form of the `ids` string; forging one needs write access to the credentials file |
+| 2193-1 | src/dashboardRefreshClient.ts ccuRestoreRefreshPosition | MEDIUM | main (GitHub UI shard 3/4 of 2.19.2) | fixed | upstream code, older than 2.19.2: a refresh put the focus back two frames later even when the user had moved it, so an arrow key on the tabs could jump back. Failed 8 of 44 repeats without the fix |
+| 2193-2 | src/dashboardRefreshClient.ts ccuRestoreRefreshPosition | LOW (Jev 1.02/2, real 0.96) | Fable | fixed | first version of the 2193-1 fix only, never released: with two refreshes inside two frames the focus ended on the earlier control. Overlap test added |
 
 ## Open items
 
-Most severe first. Status after the 2.19.2 fixes.
+Most severe first. Status after the 2.19.3 fix.
 
 1. `2192-4` MEDIUM (macOS Keychain only) `src/extension.ts` fetchUsageLimitsNow: after a login to another account, a rate-limited request keeps the old account's quota.
 2. `1101-merge-A1` LOW: unbounded credential file read (`claudeApiClient.ts` loadCredentials).
@@ -380,6 +384,7 @@ Most severe first. Status after the 2.19.2 fixes.
 | 2026-12-29 (after) | same | same two | No issues found: `minimatch` 11.0.10, `parse5` 8.1.1, `semver` 7.8.6, versions published before 2026-12-15 |
 | 2026-12-29 (after v2.6.3 merge) | osv-scanner v2.7.1, `npm audit` | both (36 and 197 packages) | npm audit 0 findings on both lockfiles; osv-scanner: no issues. New dev dependency esbuild 0.28.2 (install script; scripts disabled in CI) |
 | 2026-12-29 (2.19.2) | osv-scanner v2.7.1 | both (36 and 197 packages) | No issues found |
+| 2026-12-30 (2.19.3) | osv-scanner v2.7.1 | both (36 and 197 packages) | No issues found |
 
 The extension has no runtime dependencies. Supply-chain notes: see `1018-merge-S1` and `1018-merge-S2`.
 
@@ -398,5 +403,7 @@ The extension has no runtime dependencies. Supply-chain notes: see `1018-merge-S
 | 2026-12-29 (v2.6.3 merge) | tsc, node suite, VSIX package and verify, UI suite | tsc 0 errors; node suite 3646 pass, 0 fail, 3 skipped (macOS path, 20k-file load test, curl test: run separately, pass); VSIX 2.19.0 packaged and verified (156 files, 9.99 MB). UI suite: 1,259 tests, 1,258 pass; `pricing-catalog.spec.mjs` failed because its fixture called loader methods the fork removed, fixed in `6a3b533` and re-run: pass. All 71 fixtures render for the 4 providers |
 | 2026-12-29 (2.19.1) | tsc, node suite as normal user, VSIX package and verify, UI suite | tsc 0 errors; node suite 3,651 pass, 0 fail, 3 skipped (macOS path, 20k-file load test, Azure mock without build tools); VSIX packaged and verified (155 files). UI suite 1,259 of 1,259 pass before the fixes for `2191-1` and `2191-2`; advice, pricing and week-tab specs (40) pass on the final code. GitHub test run for 2.19.0: success |
 | 2026-12-30 (2.19.2) | tsc, node suite in `node:26-alpine` as normal user (2 shards plus `.github/scripts`), VSIX package and verify, UI suite in 4 shards with 2 helpers | tsc 0 errors; 3,667 tests, 3,665 pass, 0 fail, 2 skipped; VSIX packaged and verified (155 files); UI suite 1,259 of 1,259 pass. It ran on a copy from before the review fixes; those changed only `extension.js`, which no UI fixture loads |
+| 2026-12-30 (2.19.2, GitHub) | run 52635789331 | UI shard 3/4 failed in `v260-navigation-timerange.spec.mjs:17` (333 pass, 1 fail, also on retry) because of `2193-1`; node tests, package and release passed |
+| 2026-12-30 (2.19.3) | tsc, node suite in `node:26-alpine` as normal user, VSIX package and verify, UI suite with 4 workers on a shared spec queue (925 s) | tsc 0 errors; 3,667 tests, 3,665 pass, 0 fail, 2 skipped; VSIX packaged and verified (155 files); UI suite 1,261 of 1,261 pass on the committed code |
 
 Astra security passes: 2026-10-18 fix round $0.268, merge-review unlisted; 2026-10-20 $0.172; 2026-11-01 $0.104 (CRED hunks), $0.050 (final look, none), $0.130 (v2.5.1 merge); 2026-11-14 $0.175; 2026-11-15 $0.157 (round 1: markdown none, webview MEDIUM race) + $0.057 (final look, none); 2026-12-29 $0.356 (v2.6.3 merge). 2.19.2: $0.112 (first pass) + $0.107 (final look).
