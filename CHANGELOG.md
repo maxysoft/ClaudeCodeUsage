@@ -4,6 +4,12 @@ All notable changes to this fork compared to upstream
 [`jack21/ClaudeCodeUsage`](https://github.com/jack21/ClaudeCodeUsage) (last
 upstream merge: 2.6.3 / `0340693`). Format follows [Keep a Changelog](https://keepachangelog.com).
 
+## [2.19.3] — 2026-12-30
+
+### Fixed
+
+- **Keyboard focus in the dashboard** — the focus stays on the tab or control you moved to while a panel finishes loading. Before, a refresh could move it back to the previous one, for example when you pressed the arrow keys quickly.
+
 ## [2.19.2] — 2026-12-29
 
 ### Fixed
